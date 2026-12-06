@@ -16,12 +16,16 @@ vouch for.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from sm_arp import VerifyResult
 
 from .ledger import LedgerContext
+from .pq import PQKeyResolver, check_pq_args
 from .verify import SATISFIED, verify_grant
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore
 
 
 def make_dat_verifier(
@@ -31,6 +35,10 @@ def make_dat_verifier(
     predicate_evaluator: Callable[[str, dict[str, Any], dict[str, Any]], bool] | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
 ) -> Callable[[dict[str, Any], dict[str, Any]], VerifyResult]:
     """Return a ``dat_verifier(dat, receipt) -> VerifyResult`` for
     ``sm_arp.verify_authority_chain``. Optional per-grant ledger contexts (keyed
@@ -47,24 +55,55 @@ def make_dat_verifier(
     relying party trusts); outside this bridge, ``verify_grant`` /
     ``verify_authority_chain`` have no principal to bind to, so
     ``trusted_grantors`` is the *only* grantor binding they can apply.
+
+    **Post-quantum signatures.** ``pq_policy``, ``pq_key_resolver``,
+    ``pq_binding_store`` and ``pq_trust_inline_pub`` are passed to
+    :func:`verify_grant` unchanged for every DAT this callback checks (SPEC
+    §8.1). The resolver is asked about the DAT's ``grantor_did``. A post-quantum
+    rejection is ``violated:pq_signature``. The callback answers sm-arp with a
+    pass or a fail only, so a DAT accepted with its post-quantum signature
+    *not checked* is a pass under ``"auto"``; a caller that must not accept that
+    uses ``"pq-required"``, or calls :func:`verify_grant` itself and reads
+    ``pq_status``. Pass the same policy to the sm-arp check of the receipts
+    themselves.
+
+    **This callback never pins** (it has no ``pq_pin_new``). It sees one DAT and
+    the receipt that cites it, but the receipt's own signature is checked by the
+    caller, before or after, so a pin written here could outlive a receipt that
+    is then rejected. A caller that wants to pin does so after its whole receipt
+    verification has succeeded, with
+    ``check_grant_signatures(dat, ..., pq_binding_store=store, pq_pin_new=True)``
+    and the same policy and resolver.
+
+    A DAT or receipt that is not an object, or a receipt without ``action``, is a
+    failure (``violated:malformed``), never an exception. Bad arguments raise
+    here, when the callback is built.
     """
+    check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, False)
     ledgers = ledger_contexts or {}
 
     def _verify(dat: dict[str, Any], receipt: dict[str, Any]) -> VerifyResult:
+        if not isinstance(dat, dict) or not isinstance(receipt, dict) or "action" not in receipt:
+            return VerifyResult(False, "authority_chain", "violated:malformed")
         principal = receipt.get("principal_did")
         if not isinstance(principal, str) or not principal or dat.get("grantor_did") != principal:
             return VerifyResult(False, "authority_chain", "violated:grantor_mismatch")
+        grant_id = dat.get("grant_id")
         verdict = verify_grant(
             dat,
             receipt["action"],
-            receipt["issued_at"],
+            receipt.get("issued_at"),  # a missing or non-string value is VIOLATED(malformed)
             agent_did=receipt.get("issuer_did"),
             receipt_id=receipt.get("receipt_id") or "",
-            ledger_context=ledgers.get(dat.get("grant_id", "")),
+            ledger_context=ledgers.get(grant_id) if isinstance(grant_id, str) else None,
             revocation_checker=revocation_checker,
             predicate_evaluator=predicate_evaluator,
             require_revocation_source=require_revocation_source,
             trusted_grantors=trusted_grantors,
+            pq_policy=pq_policy,
+            pq_key_resolver=pq_key_resolver,
+            pq_binding_store=pq_binding_store,
+            pq_trust_inline_pub=pq_trust_inline_pub,
         )
         if verdict.status == SATISFIED:
             return VerifyResult.accepted()

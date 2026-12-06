@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-dat"
-version = "0.3.0"
+version = "0.4.0"
 description = "Delegated Authority Token — the principal-signed grant defining what an AI agent is allowed to do. Companion to sm-arp (ARP)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,6 +27,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Optional post-quantum (ML-DSA, FIPS 204) signatures on grants (SPEC §8.1). The
+# hybrid profile is implemented once, in sm-signing; without this extra the
+# library imports and behaves as before, reports a container as "not checked"
+# under the default policy and rejects it under "pq-required". 0.3.1 is the
+# floor: the first release in which "pq-required" counts only a key the verifier
+# trusts, verification never pins implicitly, and input is bounded.
+pq = ["sm-signing[pq]>=0.3.1"]
 
 [project.urls]
 Homepage = "https://github.com/Sharathvc23/sm-dat"

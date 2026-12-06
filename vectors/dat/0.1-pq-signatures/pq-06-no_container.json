@@ -1,0 +1,93 @@
+{
+  "action": {
+    "amount": {
+      "cents": 3000,
+      "currency": "USD"
+    },
+    "category": "purchase",
+    "counterparty_label": "domain:stationery.example",
+    "human_summary": "2 notebooks",
+    "outcome": "completed"
+  },
+  "agent_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+  "description": "A plain dat/0.1 grant. auto accepts it and says the post-quantum signature was not checked; pq-required rejects it; a pin for the grantor makes auto reject it too.",
+  "expect": [
+    "SATISFIED",
+    "ok"
+  ],
+  "expected_pq": {
+    "auto": {
+      "pq_reason": "no-container",
+      "pq_status": "not-checked",
+      "reason": "ok",
+      "status": "SATISFIED"
+    },
+    "pq-required": {
+      "pq_reason": "no-container",
+      "pq_status": "not-checked",
+      "reason": "pq_signature",
+      "status": "VIOLATED"
+    }
+  },
+  "grant": {
+    "authorization_ceremony": null,
+    "delegation": {
+      "max_depth": 4,
+      "parent_grant_id": null
+    },
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:8558da317bfb12ba",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "human_summary": "Buy office supplies, <=$50 each, from Example Stationery Ltd only.",
+    "issued_at": "2026-04-01T00:00:00Z",
+    "not_after": "2026-06-30T23:59:59Z",
+    "not_before": "2026-04-01T00:00:00Z",
+    "revocation": null,
+    "scope": {
+      "action_categories": [
+        "purchase"
+      ],
+      "predicate": null,
+      "stateful": {},
+      "stateless": {
+        "amount_cents_per_action_max": 5000,
+        "amount_currency": "USD",
+        "counterparty_allowlist": [
+          "domain:stationery.example"
+        ]
+      }
+    },
+    "signature": "ziNtMLKlV5Wbg29rE63LpYrRX4STDQjeMywns0RIzADnb0YHMIvxuQltxkNCScLPDteozhvdr/inBpD1yK6nBA==",
+    "version": "dat/0.1"
+  },
+  "issued_at": "2026-04-10T19:00:00Z",
+  "kind": "grant",
+  "name": "no_container",
+  "pq_variants": {
+    "pinned-key": {
+      "description": "The grantor is pinned.",
+      "expected_pq": {
+        "auto": {
+          "pq_reason": "no-container",
+          "pq_status": "not-checked",
+          "reason": "pq_signature",
+          "status": "VIOLATED"
+        },
+        "pq-required": {
+          "pq_reason": "no-container",
+          "pq_status": "not-checked",
+          "reason": "pq_signature",
+          "status": "VIOLATED"
+        }
+      },
+      "pq_pinned_keys": {
+        "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX": {
+          "alg": "ml-dsa-65",
+          "kid": "sha256:594f35af46a0c8a87d34589a2da9421e24c0ba0f13c4734b6fecaba7d6edfd36",
+          "pub": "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"
+        }
+      }
+    }
+  },
+  "profile": "pq-signatures"
+}

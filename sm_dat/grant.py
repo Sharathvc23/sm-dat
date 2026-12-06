@@ -10,9 +10,15 @@ from __future__ import annotations
 import base64
 import hashlib
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from collections.abc import Callable, Iterable, Sequence
+from typing import TYPE_CHECKING, Any
 
 from sm_arp import Identity, canonical_bytes, now_iso, pubkey_from_did
+
+from . import pq as _pq
+
+if TYPE_CHECKING:
+    from sm_signing import Signer
 
 DAT_VERSION = "dat/0.1"
 
@@ -118,27 +124,114 @@ def build_initial_bind(
     )
 
 
-def sign_grant(grantor: Identity, grant: dict[str, Any]) -> dict[str, Any]:
+def grant_canonical_for(grant: dict[str, Any]) -> Callable[[dict[str, Any]], bytes]:
+    """``container -> bytes``: the §8 canonical bytes of ``grant`` (no
+    ``signature``) with ``container`` in place of the hybrid container it
+    carries. This is the ``C`` of the post-quantum signing input (SPEC §8.1)."""
+
+    def canonical_for(container: dict[str, Any]) -> bytes:
+        body = dict(grant)
+        extensions = grant.get("extensions")
+        body["extensions"] = {**(extensions if isinstance(extensions, dict) else {}), _pq.PQ_EXTENSION_KEY: container}
+        return canonical_bytes(body, include_signature=False)
+
+    return canonical_for
+
+
+def sign_grant(
+    grantor: Identity,
+    grant: dict[str, Any],
+    *,
+    pq_signer: Signer | Sequence[Signer] | None = None,
+    include_pq_pub: bool = True,
+) -> dict[str, Any]:
     """Stamp ``grantor_did`` / ``grant_id`` (if absent) then Ed25519-sign the
-    JCS-canonical envelope with the grantor's key (SPEC §8)."""
+    JCS-canonical envelope with the grantor's key (SPEC §8).
+
+    ``pq_signer`` makes the grant a **hybrid** grant (SPEC §8.1): an ML-DSA
+    signer (or several) from the ``pq`` extra signs the grant as well, and the
+    signatures are stored in ``extensions["stellarminds.ai.hybrid_signatures"]``.
+    Signing is nested: the ML-DSA signature covers the envelope (``grant_id`` and
+    ``grantor_did`` included) without any ``sig`` value and without
+    ``signature``; the Ed25519 signature is then computed exactly as for any
+    grant, over an envelope that includes the finished container, so every
+    ``dat/0.1`` verifier still accepts the grant. ``include_pq_pub=False`` leaves
+    the ML-DSA public key out of the container (1,952 bytes for ML-DSA-65); a
+    verifier then needs a key resolver or a pin that recorded the key.
+
+    A derived ``grant_id`` of a hybrid grant is computed over the envelope with
+    the container whose entries have no ``sig`` yet, so it names the grant's
+    terms and its ML-DSA key(s), and does not depend on the randomized ML-DSA
+    signature.
+
+    Without ``pq_signer`` the grant is byte-for-byte what it always was.
+    ``grantor`` stays an Ed25519 identity either way. Raises
+    :class:`sm_dat.PQUnavailableError` when ``pq_signer`` is given and the ``pq``
+    extra is not installed.
+    """
+    if not isinstance(include_pq_pub, bool):
+        raise TypeError("include_pq_pub must be a bool")
     g = {k: v for k, v in grant.items() if k != "signature"}
     g["grantor_did"] = grantor.did
+    if pq_signer is not None:
+        extensions = g.get("extensions")
+        if extensions is not None and not isinstance(extensions, dict):
+            raise ValueError("extensions must be an object")
+        if extensions and _pq.PQ_EXTENSION_KEY in extensions:
+            raise ValueError(f"extensions already has {_pq.PQ_EXTENSION_KEY!r}; pass pq_signer or it, not both")
+        # Nested signing (SPEC §8.1): entries without `sig` go in first, so the
+        # derived grant_id and the ML-DSA signing input both see alg/kid/pub.
+        prepared = _pq.prepare(pq_signer, include_pub=include_pq_pub)
+        g["extensions"] = {**(extensions or {}), _pq.PQ_EXTENSION_KEY: prepared}
     if not g.get("grant_id"):
         content = {k: v for k, v in g.items() if k != "grant_id"}
         digest = hashlib.sha256(canonical_bytes(content, include_signature=False)).hexdigest()[:16]
         g["grant_id"] = f"dat:{grantor.did}:{digest}"
+    if pq_signer is not None:
+        prepared = g["extensions"][_pq.PQ_EXTENSION_KEY]
+        g["extensions"][_pq.PQ_EXTENSION_KEY] = _pq.sign_container(pq_signer, grant_canonical_for(g), prepared)
     sig = grantor.sign(canonical_bytes(g, include_signature=False))
     g["signature"] = base64.b64encode(sig).decode("ascii")
     return g
 
 
+def pq_signing_input(grant: dict[str, Any]) -> bytes:
+    """The exact bytes an ML-DSA key signs for a hybrid grant (SPEC §8.1): the
+    profile identifier ``sm-signing/hybrid/v1``, one zero byte, then the grant's
+    canonical bytes computed without ``signature`` and with every container
+    entry's ``sig`` absent.
+
+    Raises ``ValueError`` if ``grant`` carries no container, and
+    :class:`sm_dat.PQUnavailableError` without the ``pq`` extra.
+    """
+    present, container = _pq.find_container(grant)
+    if not present:
+        raise ValueError(f"grant has no {_pq.PQ_EXTENSION_KEY!r} extension")
+    return _pq.signing_input(container, grant_canonical_for(grant))
+
+
+#: The longest ``signature`` text decoded. An Ed25519 signature is 88 characters
+#: of base64; anything far longer is refused before it is decoded.
+MAX_SIGNATURE_CHARS = 128
+
+
 def verify_grant_signature(grant: dict[str, Any]) -> bool:
     """True iff ``grant.signature`` verifies under ``grantor_did``'s key over the
     canonical envelope. Unlike ``sm_arp.verify_signature`` (which keys off
-    ``issuer_did``), a DAT is keyed off ``grantor_did``."""
+    ``issuer_did``), a DAT is keyed off ``grantor_did``.
+
+    Ed25519 only: this ignores any post-quantum container (it is the
+    ``pq_policy="classical"`` check). :func:`sm_dat.check_grant_signatures` and
+    the verify functions apply a post-quantum policy as well. ``grantor_did`` and
+    ``signature`` are length-checked before they are decoded. Never raises."""
     try:
-        pub = pubkey_from_did(grant["grantor_did"])
-        sig = base64.b64decode(grant["signature"])
+        did, sig_text = grant["grantor_did"], grant["signature"]
+        if not isinstance(did, str) or len(did) > _pq.MAX_GRANTOR_DID_CHARS:
+            return False
+        if not isinstance(sig_text, str) or len(sig_text) > MAX_SIGNATURE_CHARS:
+            return False
+        pub = pubkey_from_did(did)
+        sig = base64.b64decode(sig_text)
         pub.verify(sig, canonical_bytes(grant, include_signature=False))
         return True
     except Exception:  # noqa: BLE001 — any failure is a non-verifying signature

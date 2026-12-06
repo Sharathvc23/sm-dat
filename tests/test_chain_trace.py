@@ -8,6 +8,9 @@ from __future__ import annotations
 import json
 import pathlib
 
+from pq_support import A, P, WHEN, child_of, receipt, terms
+
+from sm_dat import StaticRevocationList, sign_grant, verify_authority_chain
 from sm_dat.verify import verify_authority_chain_trace
 
 VEC = pathlib.Path(__file__).parent.parent / "vectors" / "dat" / "0.1"
@@ -162,3 +165,63 @@ def test_non_list_authority_chain_does_not_raise():
     assert trace.chains == []
     assert trace.aggregate.status == "VIOLATED"
     assert trace.aggregate.reason == "no_authority_chain"
+
+
+# --- a grant is only used under its own grant_id ------------------------------
+# SPEC §6.2: the leaf and every ancestor must carry, as its own grant_id, the id
+# it was looked up under. Built with the shared helpers; no pq extra needed.
+
+
+def _revocable_root():
+    root = sign_grant(P, terms(revocation={"revocation_lookup_uri": "https://x.example/r"}))
+    revoked = StaticRevocationList([{"grant_id": root["grant_id"], "revoked_at": "2026-04-09T00:00:00Z"}],
+                                   fetched_at=WHEN)
+    live = StaticRevocationList([], fetched_at=WHEN)
+    return root, revoked, live
+
+
+def test_an_ancestor_supplied_under_another_id_is_grant_id_mismatch():
+    root, revoked, live = _revocable_root()
+    alias = "dat:example:invented"
+    honest = child_of(root)
+    aliased = child_of(root, parent_grant_id=alias)
+
+    # The honest chain is decided by the revocation list.
+    rc = receipt(honest)
+    gs = {root["grant_id"]: root, honest["grant_id"]: honest}
+    assert verify_authority_chain_trace(rc, gs, revocation_checker=revoked).aggregate.reason == "ancestor_revoked"
+    assert verify_authority_chain_trace(rc, gs, revocation_checker=live).aggregate.ok
+
+    # The same parent under an id it does not carry is refused, revoked or not.
+    rc = receipt(aliased)
+    gs = {alias: root, aliased["grant_id"]: aliased}
+    for checker in (revoked, live):
+        trace = verify_authority_chain_trace(rc, gs, revocation_checker=checker)
+        assert (trace.aggregate.status, trace.aggregate.reason) == ("VIOLATED", "grant_id_mismatch")
+        leaf, anc = trace.chains[0]
+        assert (anc.grant_id, anc.depth, anc.verdict.reason) == (alias, 1, "grant_id_mismatch")
+        assert root["grant_id"] in anc.verdict.detail
+        assert leaf.verdict.reason == "not_evaluated"
+    # Also supplying the parent under its own id does not help: the child names the alias.
+    gs[root["grant_id"]] = root
+    assert verify_authority_chain_trace(rc, gs, revocation_checker=live).aggregate.reason == "grant_id_mismatch"
+
+
+def test_an_authority_chain_entry_supplied_under_another_id_is_grant_id_mismatch():
+    root, revoked, live = _revocable_root()
+    alias = "dat:example:invented"
+    rc = dict(receipt(root, A), authority_chain=[alias])
+    for checker in (revoked, live):
+        trace = verify_authority_chain_trace(rc, {alias: root}, revocation_checker=checker)
+        assert (trace.aggregate.status, trace.aggregate.reason) == ("VIOLATED", "grant_id_mismatch")
+        assert [(n.grant_id, n.verdict.reason) for n in trace.chains[0]] == [(alias, "grant_id_mismatch")]
+        assert verify_authority_chain(rc, {alias: root}, revocation_checker=checker).reason == "grant_id_mismatch"
+    # One entry presented under another id fails the whole receipt, even next to a good one.
+    other = sign_grant(P, terms())
+    rc2 = dict(rc, authority_chain=[other["grant_id"], alias])
+    v = verify_authority_chain(rc2, {other["grant_id"]: other, alias: root}, revocation_checker=live)
+    assert (v.status, v.reason) == ("VIOLATED", "grant_id_mismatch")
+    # Under its own id the same grant is decided as usual.
+    rc3 = dict(rc, authority_chain=[root["grant_id"]])
+    assert verify_authority_chain(rc3, {root["grant_id"]: root}, revocation_checker=live).ok
+    assert verify_authority_chain(rc3, {root["grant_id"]: root}, revocation_checker=revoked).reason == "revoked"
