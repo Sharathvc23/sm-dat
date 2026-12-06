@@ -35,11 +35,21 @@ sign-off model. Add `Signed-off-by: Your Name <you@example.com>` to every commit
 ## Local checks before pushing
 
 ```sh
-pip install -e ".[dev]"
-python -m pytest -q                 # conformance corpus + unit tests
+pip install -e ".[dev,pq]"
+SM_DAT_REQUIRE_PQ=1 python -m pytest -q   # conformance corpus + unit tests, hybrid tests included
 python vectors/_generate.py && git diff --exit-code vectors/   # reproducible
 python examples/grant_and_verify.py # examples must run
+python examples/pq_hybrid_grant.py
 ```
+
+Run the suite once more in an environment **without** the `pq` extra
+(`pip install -e ".[dev]"`, then `SM_DAT_EXPECT_NO_PQ=1 python -m pytest -q`): the
+library must behave as before when it is missing.
+
+The post-quantum vectors (`vectors/dat/0.1-pq-signatures/`) are not reproducible
+byte for byte, because ML-DSA signing is randomized. `python vectors/_generate_pq.py`
+writes only missing files; `--force` re-signs all of them, which is a change to
+existing vectors and needs the rationale in the PR description.
 
 ## What goes here vs. companions
 

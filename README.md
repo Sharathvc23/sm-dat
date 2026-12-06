@@ -78,6 +78,46 @@ authority to a child, however well the child narrows. (`SPEC.md` §6.2 has the a
 The ARP bridge (`make_dat_verifier`) additionally binds the grantor to the receipt's
 `principal_did` before evaluating anything.
 
+## Post-quantum signatures (optional)
+
+A grant is long-lived, and a forged grant makes every action under it look authorized. A
+grantor can add an ML-DSA (FIPS 204) signature next to the Ed25519 one; the verifier decides what
+it requires of it. Install the extra: `pip install 'sm-dat[pq]'`.
+
+```python
+from sm_signing import SigAlg, load_signer
+
+pq_key = load_signer(SigAlg.ML_DSA_65, secret_bytes)          # the principal's ML-DSA key
+grant = sign_grant(principal, build_grant(...), pq_signer=pq_key)
+
+def trusted_keys(grantor_did, alg, kid):                       # keys you hold, PER GRANTOR
+    return pq_key.public_key_bytes() if grantor_did == principal.did else None
+
+v = verify_grant(grant, buy, when, agent_did=agent.did,
+                 pq_policy="pq-required", pq_key_resolver=trusted_keys)
+print(v.status, v.reason, v.pq_status, v.pq_reason, v.pq_key_source)
+# SATISFIED ok verified verified resolver
+```
+
+- The Ed25519 signature, the identity (`did:key`) and the format version (`dat/0.1`) do not
+  change. The container sits in a new `extensions` member, signed by both keys (SPEC §8.1).
+- `pq_policy="auto"` (default) rejects a post-quantum signature that is present and wrong, and
+  otherwise accepts on Ed25519 while saying the post-quantum signature was **not checked** and
+  why. `"pq-required"` needs a signature verified under a key *you* trust: from your
+  `pq_key_resolver`, asked about each grant's own grantor, or pinned in a `pq_binding_store`. A
+  key the grant carries in `pub` does not count there. `"classical"` ignores the container.
+- Every verdict reports `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
+  `not-checked`), `pq_reason` and `pq_key_source` separately from its status. A post-quantum
+  rejection is `VIOLATED(pq_signature)`. The chain walk applies the policy to every ancestor.
+- Without the extra the library behaves as before; a container is reported "not checked"
+  under `auto` and rejected under `pq-required`.
+- Upgrade verifiers before issuers. sm-dat 0.3.0 accepts a hybrid grant as an ordinary grant
+  (CI proves it on every vector), but `dat/0.1` never required other verifiers to ignore
+  unknown members.
+- A binding is only as good as the record of it made before Ed25519 can be forged: pin or log
+  ML-DSA keys early. [`examples/pq_hybrid_grant.py`](./examples/pq_hybrid_grant.py) walks
+  through each policy.
+
 ## The one decision that defines this library
 
 Authorization checks have **three** outcomes, not two: `SATISFIED`, `VIOLATED`, and

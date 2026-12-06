@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 
 [[package]]
@@ -246,21 +246,21 @@ wheels = [
 
 [[package]]
 name = "sm-arp"
-version = "0.3.4"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "base58" },
     { name = "cryptography" },
     { name = "jcs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e2/2d/8563a2e4030a8c019e50beeb32106e31780bf1679d40b9d9b85802256467/sm_arp-0.3.4.tar.gz", hash = "sha256:616bf06d21fcceea8c0dc4286bfb71a54f48174d891a34987ee98abd9a636ad8", size = 26146, upload-time = "2026-11-07T17:41:31.119Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/cb/ae1bd795e13b5108d0a484a743f9d3f02e7346123242079a79921d73f971/sm_arp-0.4.0.tar.gz", hash = "sha256:e051fe5740373ea764cd5de026143a1e9d06363fb1db7cb97aefbcb2c011bcf4", size = 28984, upload-time = "2026-11-17T10:57:03.748Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/55/3e/8cbe69e6a4200363122ddc807d87ed59c69d339f8b107aec744c6cadab47/sm_arp-0.3.4-py3-none-any.whl", hash = "sha256:f8f956c48715963023d03299e3890f83b6f1a4f9e7dae894369fe477d48a9f2e", size = 22593, upload-time = "2026-11-07T17:41:29.793Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/76/d80c0d61e74bb6139fad42e1514bdf8d1fe35ad26a5f71a416f8ed557724/sm_arp-0.4.0-py3-none-any.whl", hash = "sha256:894dabe1c378b12b3d795b60b62b22842bb81db27fd09e59684c9ca0c408063c", size = 25055, upload-time = "2026-11-17T10:57:02.243Z" },
 ]
 
 [[package]]
 name = "sm-dat"
-version = "0.2.1"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "base58" },
@@ -273,6 +273,9 @@ dependencies = [
 dev = [
     { name = "pytest" },
 ]
+pq = [
+    { name = "sm-signing", extra = ["pq"] },
+]
 
 [package.metadata]
 requires-dist = [
@@ -280,6 +283,21 @@ requires-dist = [
     { name = "cryptography" },
     { name = "jcs" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-    { name = "sm-arp", specifier = ">=0.3.4" },
+    { name = "sm-arp", specifier = ">=0.4.0" },
+    { name = "sm-signing", extras = ["pq"], marker = "extra == 'pq'", specifier = ">=0.3.1" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "pq"]
+
+[[package]]
+name = "sm-signing"
+version = "0.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a3/5f/a40fea3f7769135e977e436a51ba031a8dd62c84641d94f50f4e56a6a08d/sm_signing-0.3.1.tar.gz", hash = "sha256:2743adfae343c7bcbb649ecd9f6bf7cf46822baa1984182532120ae3365241bd", size = 137983, upload-time = "2026-12-06T07:38:01.84Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/76/17/0ce7164a666318a1d53a1533ed3b3f2c82f79cddb9738143992e49f83389/sm_signing-0.3.1-py3-none-any.whl", hash = "sha256:df196c4cdd68f2b04667770cdf77bfa00398a15cf239f420d9ce484b5049b1b3", size = 35220, upload-time = "2026-12-06T07:38:00.796Z" },
+]
+
+[package.optional-dependencies]
+pq = [
+    { name = "cryptography" },
+]

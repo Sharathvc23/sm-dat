@@ -2,16 +2,28 @@
 
 Three-valued by design: SATISFIED / VIOLATED / INDETERMINATE. The library never
 collapses INDETERMINATE into pass or fail — that policy belongs to the caller.
+
+Every verify function also applies a post-quantum policy (SPEC §8.1) to every
+grant it authenticates — the grant itself, each ancestor in its delegation chain
+and each grant of a multi-grant ``authority_chain`` — and reports what it
+established in the verdict's ``pq_*`` fields, separately from the verdict.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import reprlib
+from dataclasses import dataclass, replace
+from dataclasses import field as dc_field
 from datetime import datetime, timezone
-from typing import Any, Callable, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection
 
-from .grant import verify_grant_signature
+from . import pq as _pq
+from .grant import grant_canonical_for, verify_grant_signature
 from .ledger import LedgerContext
+from .pq import PQ_NOT_CHECKED, PQ_NOT_EVALUATED, PQ_SIGNATURE_REASON, PQContext, PQKeyResolver
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore
 
 SATISFIED = "SATISFIED"
 VIOLATED = "VIOLATED"
@@ -27,15 +39,70 @@ PredicateEvaluator = Callable[[str, dict[str, Any], dict[str, Any]], bool]
 
 
 @dataclass(frozen=True)
+class PQGrantReport:
+    """The post-quantum report of one grant a verdict rests on (SPEC §8.1.4): the
+    grant presented, an ancestor in its delegation chain, or another grant of the
+    same ``authority_chain``. Only grants whose Ed25519 signature verified have
+    one."""
+
+    grant_id: Any
+    #: The grant's ``grantor_did``: the identity the key was looked up for.
+    grantor_did: str
+    pq_present: bool
+    pq_status: str
+    pq_reason: str
+    pq_key_source: str | None
+    pq_pin_required: bool
+    pq_detail: str = ""
+
+
+@dataclass(frozen=True)
 class Verdict:
     status: str           # SATISFIED | VIOLATED | INDETERMINATE
     reason: str           # machine reason code; "ok" when SATISFIED
     grant_id: str | None = None
     detail: str = ""
+    # --- signature report (SPEC §8.1.4). Not part of equality: two verdicts are
+    # the same verdict whatever was established about the signatures, exactly
+    # as before 0.4.0. ---
+    #: The grant's Ed25519 signature verified (True), did not (False), or was
+    #: not reached (None: the grant was rejected before step 2).
+    classical_ok: bool | None = dc_field(default=None, compare=False)
+    #: The grant carries the post-quantum container. For a chain: every grant
+    #: whose signatures were checked carries one.
+    pq_present: bool = dc_field(default=False, compare=False)
+    #: ``verified`` / ``failed`` / ``not-checked``. ``not-checked`` is never
+    #: ``verified``: a verdict with it rests on the Ed25519 signature alone. For
+    #: a chain it is the weakest status of its grants (``pq_grants``).
+    pq_status: str = dc_field(default=PQ_NOT_CHECKED, compare=False)
+    #: Why ``pq_status`` is what it is: ``verified``, a ``not-checked`` reason
+    #: (``no-container``, ``key-unavailable``, ``key-untrusted``,
+    #: ``backend-unavailable``, ``policy-classical``) or a ``failed`` one; or
+    #: ``not-evaluated`` when verification stopped before the check.
+    pq_reason: str = dc_field(default=PQ_NOT_EVALUATED, compare=False)
+    pq_detail: str = dc_field(default="", compare=False)
+    #: Where the ML-DSA key behind ``pq_status`` came from: ``resolver``,
+    #: ``pinned``, ``inline`` (only the grant's own ``pub`` vouches for it), or
+    #: ``None`` when no key was used.
+    pq_key_source: str | None = dc_field(default=None, compare=False)
+    #: A pin for the grantor made a verified signature from the pinned key a
+    #: requirement (under ``auto`` as well as ``pq-required``).
+    pq_pin_required: bool = dc_field(default=False, compare=False)
+    #: One report per grant whose signatures were checked, in the order they were.
+    pq_grants: tuple[PQGrantReport, ...] = dc_field(default=(), compare=False)
 
     @property
     def ok(self) -> bool:
         return self.status == SATISFIED
+
+    @property
+    def pq_verified(self) -> bool | None:
+        """``True`` verified, ``False`` failed, ``None`` not checked."""
+        if self.pq_status == _pq.PQ_VERIFIED:
+            return True
+        if self.pq_status == _pq.PQ_FAILED:
+            return False
+        return None
 
 
 @dataclass(frozen=True)
@@ -99,7 +166,7 @@ def _structure(grant: Any) -> str | None:
         if f not in grant:
             return f"missing {f!r}"
     if grant["version"] != "dat/0.1":
-        return f"unexpected version {grant['version']!r}"
+        return f"unexpected version {_quoted(grant['version'])}"
     for f in ("grant_id", "grantor_did", "grantee_did", "signature"):
         if not isinstance(grant[f], str) or not grant[f]:
             return f"{f} must be a non-empty string"
@@ -112,7 +179,7 @@ def _structure(grant: Any) -> str | None:
         return "scope.action_categories must be a list"
     for f in ("issued_at", "not_before", "not_after"):
         if parse_rfc3339(grant[f]) is None:
-            return f"{f} is not an RFC 3339 timestamp: {grant[f]!r}"
+            return f"{f} is not an RFC 3339 timestamp: {_quoted(grant[f])}"
     delegation = grant.get("delegation")
     if delegation is not None:
         if not isinstance(delegation, dict):
@@ -134,6 +201,114 @@ def _max_depth(grant: dict[str, Any]) -> int:
     return (grant.get("delegation") or {}).get("max_depth", DEFAULT_MAX_DEPTH)
 
 
+_STATUS_RANK = {_pq.PQ_FAILED: 0, PQ_NOT_CHECKED: 1, _pq.PQ_VERIFIED: 2}
+_SOURCE_RANK = {_pq.PQ_KEY_INLINE: 0, _pq.PQ_KEY_PINNED: 1, _pq.PQ_KEY_RESOLVER: 2}
+
+
+def _signatures(grant: dict[str, Any], pq: PQContext) -> tuple[Verdict | None, dict[str, Any]]:
+    """SPEC §5.1 step 2 for one structurally sound grant: the Ed25519 signature,
+    then the post-quantum container under ``pq``. Returns ``(rejection, report)``
+    where ``rejection`` is ``None`` when both are acceptable under the policy and
+    ``report`` holds the ``Verdict`` signature fields for this grant.
+
+    The container is checked only after the Ed25519 signature verified, so the
+    ``grantor_did`` the resolver is asked about (and a pin is looked up under) is
+    the identity whose key signed this grant, already bounded and decoded.
+    """
+    gid = grant.get("grant_id")
+    present, container = _pq.find_container(grant)
+    if not verify_grant_signature(grant):
+        report: dict[str, Any] = {"classical_ok": False, "pq_present": present}
+        return Verdict(VIOLATED, "bad_signature", gid, **report), report
+    grantor = grant["grantor_did"]
+    checked = _pq.check(present, container, grant_canonical_for(grant), pq=pq, subject=grantor)
+    report = {
+        "classical_ok": True,
+        "pq_present": checked.present,
+        "pq_status": checked.status,
+        "pq_reason": checked.reason,
+        "pq_detail": checked.detail,
+        "pq_key_source": checked.key_source,
+        "pq_pin_required": checked.pin_required,
+    }
+    pq.reports.append(PQGrantReport(
+        gid, grantor, checked.present, checked.status, checked.reason, checked.key_source,
+        checked.pin_required, checked.detail,
+    ))
+    if not checked.accepted:
+        return Verdict(VIOLATED, PQ_SIGNATURE_REASON, gid, checked.detail, **report), report
+    return None, report
+
+
+def _summary(reports: list[PQGrantReport]) -> dict[str, Any]:
+    """The ``pq_*`` fields of a verdict that rests on every grant in ``reports``:
+    the weakest status (failed < not-checked < verified) and, among verified
+    grants, the weakest key source (inline < pinned < resolver). A verdict that
+    rests on several grants is only as post-quantum as the least of them."""
+    if not reports:
+        return {"pq_grants": ()}
+    weakest = min(reports, key=lambda r: _STATUS_RANK.get(r.pq_status, 0))
+    source = weakest.pq_key_source
+    if weakest.pq_status == _pq.PQ_VERIFIED:
+        source = min((r.pq_key_source for r in reports), key=lambda k: _SOURCE_RANK.get(k or "", -1))
+    detail = weakest.pq_detail
+    if len(reports) > 1:
+        detail = f"grant {_quoted(weakest.grant_id)}: {detail}"
+    return {
+        "pq_present": all(r.pq_present for r in reports),
+        "pq_status": weakest.pq_status,
+        "pq_reason": weakest.pq_reason,
+        "pq_detail": detail,
+        "pq_key_source": source,
+        "pq_pin_required": any(r.pq_pin_required for r in reports),
+        "pq_grants": tuple(reports),
+    }
+
+
+def _finish(verdict: Verdict, pq: PQContext, *, summarize: bool) -> Verdict:
+    """The verdict to return to the caller, called exactly once per verification.
+
+    This is the only place a pin is written (``pq_pin_new``), and only when the
+    whole verification is ``SATISFIED``: every check has passed by now, so a
+    grant that is VIOLATED or INDETERMINATE anywhere leaves no pin.
+    """
+    if summarize:
+        verdict = replace(verdict, **_summary(pq.reports))
+    else:
+        verdict = replace(verdict, pq_grants=tuple(pq.reports))
+    conflict = pq.commit(verdict.status == SATISFIED)
+    if conflict is None:
+        return verdict
+    return replace(
+        verdict, status=VIOLATED, reason=PQ_SIGNATURE_REASON, detail=conflict,
+        pq_status=_pq.PQ_FAILED, pq_reason="binding-mismatch", pq_detail=conflict, pq_key_source=None,
+    )
+
+
+def check_grant_signatures(
+    grant: dict[str, Any],
+    *,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
+) -> Verdict:
+    """SPEC §5.1 steps 1–2 alone: the envelope's structure, its Ed25519
+    signature and its post-quantum container under ``pq_policy``. ``SATISFIED``
+    means the grant is authentic under the policy, nothing more: no scope, time,
+    grantee or revocation check is made. The ``pq_*`` arguments and fields are
+    those of :func:`verify_grant`. Never raises for a bad grant."""
+    pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    gid = grant.get("grant_id") if isinstance(grant, dict) else None
+    bad = _structure(grant)
+    if bad is not None:
+        return _finish(Verdict(VIOLATED, "malformed", gid, bad, pq_present=_pq.find_container(grant)[0]),
+                       pq, summarize=False)
+    rejected, report = _signatures(grant, pq)
+    return _finish(rejected or Verdict(SATISFIED, "ok", gid, **report), pq, summarize=False)
+
+
 def verify_grant(
     grant: dict[str, Any],
     action: dict[str, Any],
@@ -146,6 +321,11 @@ def verify_grant(
     predicate_evaluator: PredicateEvaluator | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> Verdict:
     """Decide whether one DAT authorizes one action at ``issued_at`` (SPEC §5.1).
 
@@ -169,14 +349,73 @@ def verify_grant(
     child grant this function cannot see the root, so it answers
     ``INDETERMINATE(root_grantor_unresolved)`` — the chain walk
     (``verify_authority_chain``) resolves the root and applies the set there.
+
+    **Post-quantum signatures (SPEC §8.1).** After the Ed25519 signature, the
+    grant's hybrid container is checked under ``pq_policy``:
+
+    * ``"classical"`` ignores it (the behaviour before 0.4.0);
+    * ``"auto"`` (default) rejects a container that is present, can be checked
+      and is wrong, and otherwise accepts on the Ed25519 signature, reporting
+      ``pq_status="not-checked"`` and why;
+    * ``"pq-required"`` requires a container with a signature verified under a
+      key the verifier trusts: one ``pq_key_resolver`` returned, or the one
+      pinned for the grantor in ``pq_binding_store``.
+
+    A post-quantum rejection is ``VIOLATED(pq_signature)``; ``pq_reason`` says
+    why. ``pq_key_resolver(grantor_did, alg, kid)`` is asked about the
+    ``grantor_did`` of the grant being checked: a key is trusted for one grantor
+    only. ``pq_binding_store`` is read, never written, unless ``pq_pin_new`` is
+    set; a pin for the grantor makes ``"auto"`` as strict as ``"pq-required"``.
+    ``pq_trust_inline_pub=True`` lets a key from the grant's own ``pub`` satisfy
+    ``"pq-required"`` (trust on first use). ``pq_pin_new=True`` pins the
+    grantor's key, and only when the verdict is ``SATISFIED``. The verdict's
+    ``classical_ok`` / ``pq_*`` fields report what was established, whatever the
+    verdict. An unknown ``pq_policy``, a non-``bool`` switch and ``pq_pin_new``
+    without a store raise; nothing in the grant or action does.
     """
+    pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    verdict = _verify_grant(
+        grant, action, issued_at, agent_did=agent_did, receipt_id=receipt_id,
+        ledger_context=ledger_context, revocation_checker=revocation_checker,
+        predicate_evaluator=predicate_evaluator, require_revocation_source=require_revocation_source,
+        trusted_grantors=trusted_grantors, pq=pq,
+    )
+    return _finish(verdict, pq, summarize=False)
+
+
+_PERIODS = ("day", "week", "month")
+
+
+def _is_number(x: Any) -> bool:
+    # bool is accepted on purpose: it compared as 0/1 before 0.4.0, and these
+    # guards only turn former exceptions into verdicts.
+    return isinstance(x, (int, float))
+
+
+def _verify_grant(
+    grant: dict[str, Any],
+    action: dict[str, Any],
+    issued_at: str,
+    *,
+    agent_did: str | None,
+    receipt_id: str,
+    ledger_context: LedgerContext | None,
+    revocation_checker: RevocationChecker | None,
+    predicate_evaluator: PredicateEvaluator | None,
+    require_revocation_source: bool,
+    trusted_grantors: Collection[str] | None,
+    pq: PQContext,
+) -> Verdict:
+    """:func:`verify_grant` without writing pins: the chain walk calls this for
+    the leaf and writes pins once, for the whole chain."""
     gid = grant.get("grant_id") if isinstance(grant, dict) else None
+    report: dict[str, Any] = {"pq_present": _pq.find_container(grant)[0]}
 
     def v(reason: str, detail: str = "") -> Verdict:
-        return Verdict(VIOLATED, reason, gid, detail)
+        return Verdict(VIOLATED, reason, gid, detail, **report)
 
     def ind(reason: str, detail: str = "") -> Verdict:
-        return Verdict(INDETERMINATE, reason, gid, detail)
+        return Verdict(INDETERMINATE, reason, gid, detail, **report)
 
     # 1. structure — the grant's envelope, and the action timestamp the whole
     # decision is anchored to. A timestamp that does not parse is a verdict,
@@ -186,7 +425,9 @@ def verify_grant(
         return v("malformed", bad)
     t = parse_rfc3339(issued_at)
     if t is None:
-        return v("malformed", f"issued_at is not an RFC 3339 timestamp: {issued_at!r}")
+        return v("malformed", f"issued_at is not an RFC 3339 timestamp: {_quoted(issued_at)}")
+    if not isinstance(action, dict):
+        return v("malformed", "action is not an object")
 
     # 1a. self-grant — an agent cannot authorize itself. The literal
     # grantor==grantee case is rejected outright; the deeper case (grantor is a
@@ -196,9 +437,11 @@ def verify_grant(
     if grant["grantor_did"] == grant["grantee_did"]:
         return v("self_grant", "grantor_did == grantee_did")
 
-    # 2. signature
-    if not verify_grant_signature(grant):
-        return v("bad_signature")
+    # 2. signatures — Ed25519, then the post-quantum container under the policy
+    # (SPEC §8.1). From here on every verdict carries the signature report.
+    rejected, report = _signatures(grant, pq)
+    if rejected is not None:
+        return rejected
 
     # 2a. grantor trust (O1). A valid signature proves key possession, not that
     # the key is the principal's. When the relying party names the grantors it
@@ -214,7 +457,7 @@ def verify_grant(
     if not isinstance(agent_did, str) or not agent_did:
         return ind("grantee_unbound", "no acting agent DID supplied to compare against grantee_did")
     if agent_did != grant["grantee_did"]:
-        return v("grantee_mismatch", f"{agent_did} != {grant['grantee_did']}")
+        return v("grantee_mismatch", f"{_short(agent_did)} != {_short(grant['grantee_did'])}")
 
     # 4. temporal (timestamps already validated in step 1)
     if t < parse_rfc3339(grant["not_before"]):  # type: ignore[operator]
@@ -243,50 +486,51 @@ def verify_grant(
     if grant.get("initial_bind"):
         return v("initial_bind_authorizes_nothing")
 
-    # 6. category
-    if action.get("category") not in scope["action_categories"]:
-        return v("category_out_of_scope", str(action.get("category")))
-
-    # 7. stateless constraints
+    # 6.–7. category and stateless constraints: a pure function of grant and
+    # action. A value of the wrong type in either is VIOLATED(malformed), never
+    # an exception (SPEC §5.1 step 1).
+    try:
+        verdict = _scope_stateless(scope, action, v)
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
+        return v("malformed", f"scope or action value of the wrong type: {type(exc).__name__}")
+    if verdict is not None:
+        return verdict
     sl = scope.get("stateless") or {}
     amount = action.get("amount") or {}
-    if "amount_cents_per_action_max" in sl:
-        cur = sl.get("amount_currency")
-        if cur is not None and amount.get("currency") != cur:
-            return v("amount_currency_mismatch", f"{amount.get('currency')} != {cur}")
-        cents = amount.get("cents")
-        if not isinstance(cents, int):
-            return v("amount_cap_exceeded", "action carries no amount to bound")
-        if cents > sl["amount_cents_per_action_max"]:
-            return v("amount_cap_exceeded", f"{cents} > {sl['amount_cents_per_action_max']}")
-    allow = sl.get("counterparty_allowlist")
-    if allow:
-        cp = {action.get("counterparty_label"), action.get("counterparty_did")}
-        if not (set(allow) & {c for c in cp if c}):
-            return v("counterparty_not_allowed", str(cp))
-    juris = sl.get("jurisdictions")
-    if juris:
-        aj = action.get("jurisdiction")
-        if isinstance(aj, dict):
-            aj = aj.get("region") or aj.get("code")
-        if aj not in juris:
-            return v("jurisdiction_not_allowed", str(aj))
 
     # 8. stateful constraints
     sf = scope.get("stateful") or {}
-    if "amount_cents_per_period_max" in sf:
+    try:
+        has_period_cap = "amount_cents_per_period_max" in sf
+    except TypeError:
+        return v("malformed", "scope.stateful must be an object")
+    if has_period_cap:
+        if not isinstance(sf, dict) or not isinstance(amount, dict):
+            return v("malformed", "scope.stateful and action.amount must be objects")
         if ledger_context is None:
             return ind("accounting_required", "per-period cap needs a ledger context")
         cur = sl.get("amount_currency") or amount.get("currency")
         if not isinstance(cur, str):
             return ind("accounting_required", "per-period amount cap requires a currency")
-        prior = ledger_context.period_sum(
-            period=sf["period"], anchor=sf.get("period_anchor", "calendar"),
-            as_of=issued_at, as_of_receipt_id=receipt_id, currency=cur,
-        )
+        cap, period, anchor = sf["amount_cents_per_period_max"], sf.get("period"), sf.get("period_anchor", "calendar")
         this = amount.get("cents") or 0
-        if prior + this > sf["amount_cents_per_period_max"]:
-            return v("period_cap_exceeded", f"{prior}+{this} > {sf['amount_cents_per_period_max']}")
+        # Each guard below turns what used to be an exception into a verdict; none
+        # rejects a value that used to be decided.
+        if not _is_number(cap) or period not in _PERIODS:
+            return v("malformed", "scope.stateful: amount_cents_per_period_max must be a number and "
+                                  f"period one of {_PERIODS}")
+        if not _is_number(this):
+            return v("malformed", "action.amount.cents must be a number")
+        try:
+            prior = ledger_context.period_sum(
+                period=period, anchor=anchor, as_of=issued_at, as_of_receipt_id=receipt_id, currency=cur,
+            )
+        except TypeError:
+            if isinstance(receipt_id, str):
+                raise  # the verifier's own ledger is at fault, not the grant
+            return v("malformed", "receipt_id must be a string")
+        if prior + this > cap:
+            return v("period_cap_exceeded", f"{prior}+{this} > {cap}")
 
     # 9. predicate (capability-gated). Without an injected evaluator the verdict
     # is INDETERMINATE — never a silent pass (§4.4). With one, a false predicate
@@ -299,9 +543,68 @@ def verify_grant(
         except Exception as e:  # noqa: BLE001 — an evaluator failure must not pass
             return ind("predicate_error", f"evaluator raised: {e}")
         if not passed:
-            return v("predicate_failed", scope["predicate"])
+            return v("predicate_failed", str(scope["predicate"]))
 
-    return Verdict(SATISFIED, "ok", gid)
+    return Verdict(SATISFIED, "ok", gid, **report)
+
+
+def _scope_stateless(
+    scope: dict[str, Any], action: dict[str, Any], v: Callable[[str, str], Verdict]
+) -> Verdict | None:
+    """Steps 6–7 (category, stateless constraints); ``None`` when they hold. May
+    raise on a value of the wrong type, which the caller turns into a verdict."""
+    # 6. category
+    if action.get("category") not in scope["action_categories"]:
+        return v("category_out_of_scope", _short(action.get("category")))
+
+    # 7. stateless constraints
+    sl = scope.get("stateless") or {}
+    if not isinstance(sl, dict):
+        return v("malformed", "scope.stateless must be an object")
+    amount = action.get("amount") or {}
+    if "amount_cents_per_action_max" in sl:
+        if not isinstance(amount, dict):
+            return v("malformed", "action.amount must be an object")
+        cur = sl.get("amount_currency")
+        if cur is not None and amount.get("currency") != cur:
+            return v("amount_currency_mismatch", f"{_short(amount.get('currency'))} != {_short(cur)}")
+        cents = amount.get("cents")
+        if not isinstance(cents, int):
+            return v("amount_cap_exceeded", "action carries no amount to bound")
+        if cents > sl["amount_cents_per_action_max"]:
+            return v("amount_cap_exceeded", f"{cents} > {sl['amount_cents_per_action_max']}")
+    allow = sl.get("counterparty_allowlist")
+    if allow:
+        cp = {action.get("counterparty_label"), action.get("counterparty_did")}
+        if not (set(allow) & {c for c in cp if c}):
+            return v("counterparty_not_allowed", _short(cp))
+    juris = sl.get("jurisdictions")
+    if juris:
+        aj = action.get("jurisdiction")
+        if isinstance(aj, dict):
+            aj = aj.get("region") or aj.get("code")
+        if aj not in juris:
+            return v("jurisdiction_not_allowed", _short(aj))
+    return None
+
+
+_REPR = reprlib.Repr()
+_REPR.maxlevel = 3
+_REPR.maxstring = _REPR.maxother = 120
+
+
+def _short(value: Any, limit: int = 120) -> str:
+    """A string of ``value`` cut to ``limit`` characters (a ``str`` as itself,
+    anything else as a depth-limited repr): a hostile value must not be echoed
+    at full length, or recursed into, when it goes into a verdict's detail."""
+    text = value if isinstance(value, str) else _REPR.repr(value)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _quoted(value: Any) -> str:
+    """Like ``repr(value)`` for an ordinary value (what details carried before
+    0.4.0), bounded like :func:`_short` for a hostile one."""
+    return _short(repr(value)) if isinstance(value, str) else _short(value)
 
 
 def check_attenuation(child: dict[str, Any], parent: dict[str, Any]) -> Verdict:
@@ -310,6 +613,16 @@ def check_attenuation(child: dict[str, Any], parent: dict[str, Any]) -> Verdict:
     allowlist, jurisdictions, per-period cap, predicate, validity window
     (both ends) and ``max_depth``. Any widening ⇒ ``attenuation_breach``.
     A structurally unreadable grant ⇒ ``malformed`` — never an exception."""
+    cid = child.get("grant_id") if isinstance(child, dict) else None
+    if not isinstance(child, dict) or not isinstance(parent, dict):
+        return Verdict(VIOLATED, "malformed", cid, "grant is not an object")
+    try:
+        return _check_attenuation(child, parent)
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
+        return Verdict(VIOLATED, "malformed", cid, f"a scope value of the wrong type: {type(exc).__name__}")
+
+
+def _check_attenuation(child: dict[str, Any], parent: dict[str, Any]) -> Verdict:
     cid = child.get("grant_id")
 
     def breach(d: str) -> Verdict:
@@ -385,6 +698,7 @@ def _walk_chain_entry(
     revocation_checker: RevocationChecker | None,
     require_revocation_source: bool,
     trusted_grantors: Collection[str] | None,
+    pq: PQContext,
 ) -> tuple[list[GrantNode], Verdict | None]:
     """Walk one authority_chain entry's ancestors leaf-to-root along
     ``parent_grant_id`` (SPEC §6), stopping at the first non-SATISFIED
@@ -400,7 +714,9 @@ def _walk_chain_entry(
     continuity with its child, attenuation of its child, its own validity
     window at the action's ``issued_at``, and its own revocation. A revoked
     or not-yet-valid parent cannot lend authority to a child, however well
-    the child itself narrows.
+    the child itself narrows. "Signature" is both signatures under the same
+    post-quantum policy as the leaf (``pq``), with the resolver asked about the
+    ancestor's own ``grantor_did``.
 
     ``max_depth`` is taken from the ROOT grant — the one the principal
     signed — never from the leaf, which the delegating agent signs and could
@@ -416,7 +732,7 @@ def _walk_chain_entry(
     t = parse_rfc3339(issued_at)
     if t is None:
         return nodes, Verdict(VIOLATED, "malformed", gid,
-                              f"issued_at is not an RFC 3339 timestamp: {issued_at!r}")
+                              f"issued_at is not an RFC 3339 timestamp: {_quoted(issued_at)}")
 
     seen = {gid}
     depth, cur = 0, grant
@@ -424,8 +740,10 @@ def _walk_chain_entry(
         parent_id = cur["delegation"]["parent_grant_id"]
         depth += 1
 
+        report: dict[str, Any] = {}
+
         def fail(status: str, reason: str, detail: str = "") -> tuple[list[GrantNode], Verdict]:
-            v = Verdict(status, reason, parent_id, detail)
+            v = Verdict(status, reason, parent_id, detail, **report)
             nodes.append(GrantNode(parent_id, v, depth, False))
             return nodes, v
 
@@ -440,14 +758,18 @@ def _walk_chain_entry(
             return fail(VIOLATED, "malformed", f"ancestor grant: {bad}")
         if parent["grantor_did"] == parent["grantee_did"]:
             return fail(VIOLATED, "self_grant", "ancestor grant: grantor_did == grantee_did")
-        if not verify_grant_signature(parent):
-            return fail(VIOLATED, "bad_signature", "ancestor grant")
+        rejected, report = _signatures(parent, pq)
+        if rejected is not None:
+            if rejected.reason == "bad_signature":
+                return fail(VIOLATED, "bad_signature", "ancestor grant")
+            return fail(VIOLATED, rejected.reason, f"ancestor grant: {rejected.detail}")
         if cur["grantor_did"] != parent["grantee_did"]:
             return fail(VIOLATED, "chain_discontinuity",
-                        f"child.grantor_did {cur['grantor_did']!r} != "
-                        f"parent.grantee_did {parent['grantee_did']!r}")
+                        f"child.grantor_did {_quoted(cur['grantor_did'])} != "
+                        f"parent.grantee_did {_quoted(parent['grantee_did'])}")
         att = check_attenuation(cur, parent)
         if not att.ok:
+            att = replace(att, **report)
             nodes.append(GrantNode(parent_id, att, depth, False))
             return nodes, att
         # The ancestor's own validity window, at the action's time. The leaf's
@@ -471,7 +793,7 @@ def _walk_chain_entry(
             if state:
                 return fail(VIOLATED, "ancestor_revoked")
 
-        nodes.append(GrantNode(parent_id, Verdict(SATISFIED, "ok", parent_id), depth, False))
+        nodes.append(GrantNode(parent_id, Verdict(SATISFIED, "ok", parent_id, **report), depth, False))
         cur = parent
 
     root = cur
@@ -481,6 +803,7 @@ def _walk_chain_entry(
     if trusted_grantors is not None and root["grantor_did"] not in trusted_grantors:
         v = Verdict(VIOLATED, "untrusted_grantor", root["grant_id"], root["grantor_did"])
         if nodes:  # the root is an ancestor: its node carries the verdict
+            v = replace(nodes[-1].verdict, status=VIOLATED, reason="untrusted_grantor", detail=root["grantor_did"])
             nodes[-1] = GrantNode(root["grant_id"], v, depth, False)
         return nodes, v
     return nodes, None
@@ -496,6 +819,7 @@ def _trace_chain_entry(
     predicate_evaluator: PredicateEvaluator | None,
     require_revocation_source: bool,
     trusted_grantors: Collection[str] | None,
+    pq: PQContext,
 ) -> tuple[list[GrantNode], Verdict | None]:
     """One authority_chain entry, leaf + full ancestor walk. Returns
     ``(nodes leaf-to-root, contributed)`` where ``contributed`` is this
@@ -519,6 +843,7 @@ def _trace_chain_entry(
         revocation_checker=revocation_checker,
         require_revocation_source=require_revocation_source,
         trusted_grantors=trusted_grantors,
+        pq=pq,
     )
     if stop is not None:
         if stop.grant_id == gid:
@@ -530,7 +855,7 @@ def _trace_chain_entry(
     # The walk has already bound the root grantor against ``trusted_grantors``
     # (the leaf's grantor is an agent for any child grant), so the leaf is
     # verified without the set.
-    leaf_verdict = verify_grant(
+    leaf_verdict = _verify_grant(
         grant, receipt["action"], issued_at,
         agent_did=receipt.get("issuer_did"),
         receipt_id=receipt.get("receipt_id") or "",
@@ -538,6 +863,8 @@ def _trace_chain_entry(
         revocation_checker=revocation_checker,
         predicate_evaluator=predicate_evaluator,
         require_revocation_source=require_revocation_source,
+        trusted_grantors=None,
+        pq=pq,
     )
     return [GrantNode(gid, leaf_verdict, 0, False), *ancestor_nodes], leaf_verdict
 
@@ -551,6 +878,11 @@ def verify_authority_chain_trace(
     predicate_evaluator: PredicateEvaluator | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> ChainTrace:
     """Same decision procedure as ``verify_authority_chain`` (SPEC §5.3), but
     walks every ``authority_chain`` entry instead of stopping at the first
@@ -571,7 +903,22 @@ def verify_authority_chain_trace(
     turned into ``VIOLATED(malformed_grant)`` rather than propagating — the
     one deliberate catch-all in this module, kept because walking every
     entry (for trace completeness) reaches grants a short-circuit would skip.
+    A receipt that is not an object is ``VIOLATED(malformed)``.
+
+    **Post-quantum signatures.** Every grant reached — each entry's leaf and
+    each of its ancestors — is authenticated under the same ``pq_policy``,
+    ``pq_key_resolver``, ``pq_binding_store``, ``pq_trust_inline_pub`` and
+    ``pq_pin_new`` (SPEC §8.1.5); the resolver is asked about each grant's own
+    ``grantor_did``, so a key held for the principal does not vouch for a
+    sub-grant signed by an agent. Each node's verdict carries its grant's
+    ``pq_*`` report. The aggregate carries the weakest of them and the full list
+    in ``pq_grants``. With ``pq_pin_new``, pins are written only when the
+    aggregate is ``SATISFIED``.
     """
+    pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    if not isinstance(receipt, dict):
+        return ChainTrace(aggregate=_finish(Verdict(VIOLATED, "malformed", None, "receipt is not an object"),
+                                            pq, summarize=True), chains=[])
     raw_chain = receipt.get("authority_chain")
     chain = raw_chain if isinstance(raw_chain, list) else []
     ledger_contexts = ledger_contexts or {}
@@ -591,9 +938,12 @@ def verify_authority_chain_trace(
                 predicate_evaluator=predicate_evaluator,
                 require_revocation_source=require_revocation_source,
                 trusted_grantors=trusted_grantors,
+                pq=pq,
             )
+        except _pq.PQStoreUnavailable:
+            raise  # the verifier's binding store failed: not a property of the grant
         except Exception as exc:  # noqa: BLE001 — see docstring: deliberate
-            malformed = Verdict(VIOLATED, "malformed_grant", gid, str(exc))
+            malformed = Verdict(VIOLATED, "malformed_grant", gid, _short(str(exc)))
             nodes, contributed = [GrantNode(gid, malformed, 0, False)], malformed
         chains.append(nodes)
 
@@ -624,7 +974,7 @@ def verify_authority_chain_trace(
     else:
         aggregate = Verdict(SATISFIED, "ok", None)
 
-    return ChainTrace(aggregate=aggregate, chains=chains)
+    return ChainTrace(aggregate=_finish(aggregate, pq, summarize=True), chains=chains)
 
 
 def verify_authority_chain(
@@ -636,10 +986,16 @@ def verify_authority_chain(
     predicate_evaluator: PredicateEvaluator | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> Verdict:
     """Aggregate over every grant in ``receipt.authority_chain`` (SPEC §5.3).
     Thin wrapper — see ``verify_authority_chain_trace`` for the per-node
-    trace this is built on."""
+    trace this is built on, and for how the ``pq_*`` arguments reach every
+    grant in the chain."""
     return verify_authority_chain_trace(
         receipt, grants,
         ledger_contexts=ledger_contexts,
@@ -647,4 +1003,9 @@ def verify_authority_chain(
         predicate_evaluator=predicate_evaluator,
         require_revocation_source=require_revocation_source,
         trusted_grantors=trusted_grantors,
+        pq_policy=pq_policy,
+        pq_key_resolver=pq_key_resolver,
+        pq_binding_store=pq_binding_store,
+        pq_trust_inline_pub=pq_trust_inline_pub,
+        pq_pin_new=pq_pin_new,
     ).aggregate

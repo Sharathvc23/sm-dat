@@ -16,12 +16,16 @@ vouch for.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from sm_arp import VerifyResult
 
 from .ledger import LedgerContext
+from .pq import PQKeyResolver, check_pq_args
 from .verify import SATISFIED, verify_grant
+
+if TYPE_CHECKING:
+    from sm_signing import BindingStore
 
 
 def make_dat_verifier(
@@ -31,6 +35,11 @@ def make_dat_verifier(
     predicate_evaluator: Callable[[str, dict[str, Any], dict[str, Any]], bool] | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    pq_policy: str = "auto",
+    pq_key_resolver: PQKeyResolver | None = None,
+    pq_binding_store: BindingStore | None = None,
+    pq_trust_inline_pub: bool = False,
+    pq_pin_new: bool = False,
 ) -> Callable[[dict[str, Any], dict[str, Any]], VerifyResult]:
     """Return a ``dat_verifier(dat, receipt) -> VerifyResult`` for
     ``sm_arp.verify_authority_chain``. Optional per-grant ledger contexts (keyed
@@ -47,7 +56,21 @@ def make_dat_verifier(
     relying party trusts); outside this bridge, ``verify_grant`` /
     ``verify_authority_chain`` have no principal to bind to, so
     ``trusted_grantors`` is the *only* grantor binding they can apply.
+
+    **Post-quantum signatures.** ``pq_policy``, ``pq_key_resolver``,
+    ``pq_binding_store``, ``pq_trust_inline_pub`` and ``pq_pin_new`` are passed
+    to :func:`verify_grant` unchanged for every DAT this callback checks (SPEC
+    §8.1). The resolver is asked about the DAT's ``grantor_did``. A post-quantum
+    rejection is ``violated:pq_signature``. The callback answers sm-arp with a
+    pass or a fail only, so a DAT accepted with its post-quantum signature
+    *not checked* is a pass under ``"auto"``; a caller that must not accept that
+    uses ``"pq-required"``, or calls :func:`verify_grant` itself and reads
+    ``pq_status``. Pass the same policy to the sm-arp check of the receipts
+    themselves. With ``pq_pin_new`` a pin is written when this callback's DAT
+    check is ``SATISFIED``; sm-arp calls the callback as its last check.
+    Bad arguments raise here, when the callback is built.
     """
+    check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     ledgers = ledger_contexts or {}
 
     def _verify(dat: dict[str, Any], receipt: dict[str, Any]) -> VerifyResult:
@@ -65,6 +88,11 @@ def make_dat_verifier(
             predicate_evaluator=predicate_evaluator,
             require_revocation_source=require_revocation_source,
             trusted_grantors=trusted_grantors,
+            pq_policy=pq_policy,
+            pq_key_resolver=pq_key_resolver,
+            pq_binding_store=pq_binding_store,
+            pq_trust_inline_pub=pq_trust_inline_pub,
+            pq_pin_new=pq_pin_new,
         )
         if verdict.status == SATISFIED:
             return VerifyResult.accepted()

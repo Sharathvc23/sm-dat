@@ -17,15 +17,73 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: pip install -e ".[dev]"
+        # `pq` is the optional post-quantum signatures extra (SPEC §8.1). It is
+        # installed here so the hybrid tests run rather than skip.
+        run: pip install -e ".[dev,pq]"
+      - name: The pq extra is usable
+        run: python -c "import sm_dat; assert sm_dat.pq_available(), 'the pq extra is missing'"
       - name: Conformance corpus
+        env:
+          # The post-quantum tests skip when the extra is missing; here that is
+          # an error, so a missing extra can never be how CI goes green.
+          SM_DAT_REQUIRE_PQ: "1"
         run: python -m pytest -q
       - name: Examples run
         run: |
           python examples/grant_and_verify.py
           python examples/budget_and_indeterminate.py
           python examples/arp_bridge.py
+          python examples/pq_hybrid_grant.py
       - name: Vectors are reproducible
         run: |
           python vectors/_generate.py
           git diff --exit-code vectors/ || (echo "::error::vectors/ drifted from generator — re-run vectors/_generate.py and commit" && exit 1)
+      - name: Post-quantum vectors are all present
+        # ML-DSA signing is randomized, so these are not regenerated: the
+        # generator only writes missing files, and must find none.
+        run: |
+          python vectors/_generate_pq.py | tee /tmp/pq-gen.txt
+          grep -q "^wrote 0," /tmp/pq-gen.txt
+          git diff --exit-code vectors/ && test -z "$(git status --porcelain vectors/)"
+
+  without-pq:
+    # The library must import and behave as before without the extra.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install (no pq extra)
+        run: pip install -e ".[dev]"
+      - name: The extra is really absent
+        run: python -c "import importlib.util as u; assert u.find_spec('sm_signing') is None"
+      - name: Test suite without the extra
+        env:
+          SM_DAT_EXPECT_NO_PQ: "1"
+        run: python -m pytest -q
+      - name: Examples run
+        run: |
+          python examples/grant_and_verify.py
+          python examples/budget_and_indeterminate.py
+          python examples/arp_bridge.py
+
+  released-verifier:
+    # The last release, from PyPI, alone in its own virtual environment, must
+    # reach every vector's stated verdict: a hybrid grant is an ordinary grant
+    # to a verifier that has never heard of the container (SPEC §8.1.2).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install sm-dat 0.3.0 from PyPI in its own venv
+        run: |
+          python -m venv "$RUNNER_TEMP/released"
+          "$RUNNER_TEMP/released/bin/pip" install "sm-dat==0.3.0"
+      - name: Replay both corpora against the release
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$RUNNER_TEMP/released/bin/python" -I "$GITHUB_WORKSPACE/vectors/_replay_released.py" \
+            "$GITHUB_WORKSPACE/vectors/dat" 0.3.0

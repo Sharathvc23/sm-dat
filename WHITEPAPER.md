@@ -32,7 +32,13 @@ after-the-fact, and honest about what it could not compute.
    The verdict is a pure function of `(grant, action, ledger context)`.
 2. **One signing path.** A DAT is Ed25519 over JCS — identical to ARP receipts and PARC
    credentials — signed by the **grantor**, not the agent. No new crypto enters the
-   stack; the distinction from a receipt is *whose* key signs.
+   stack; the distinction from a receipt is *whose* key signs. Because a grant is
+   long-lived, a grantor MAY add a post-quantum (ML-DSA, FIPS 204) signature next to the
+   Ed25519 one (SPEC §8.1). It is nested — the Ed25519 signature covers it — and
+   implemented once, in a shared hybrid profile, not re-implemented here. The Ed25519
+   path, the `did:key` identity and the verdict do not change; the verifier chooses how
+   much it requires of the second signature, and the verdict reports what was
+   established without folding "not checked" into "verified".
 3. **Three outcomes, never two.** A verdict is `SATISFIED`, `VIOLATED`, or
    `INDETERMINATE`, and the library never collapses the third into a pass or a fail.
    INDETERMINATE is the signal that the verifier lacked the data to decide; what to *do*
@@ -119,6 +125,11 @@ verification, different conformance corpus.
   conditions it cannot express are reserved for an optional, capability-gated CEL
   predicate, fenced so it can never weaken the core. The evaluation context and its
   conformance vectors are 0.2 work.
+- **Post-quantum trust is only as old as its records.** A post-quantum signature protects
+  a grant against a future Ed25519 forger only if the verifier already holds the grantor's
+  ML-DSA key from a source it trusts, or pinned it, *before* Ed25519 could be forged. Inside
+  a forged object nothing tells a genuine binding from a fabricated one. Pinning or logging
+  bindings early is therefore part of the deployment, not of the format (SPEC §8.1.9).
 - **Revocation transport.** 0.1 specifies a grantor-hosted signed list with a freshness
   bound (stale ⇒ INDETERMINATE); distributed/transparency-log revocation is a follow-up.
 

@@ -23,8 +23,27 @@ except _PackageNotFoundError:  # running from a source tree, not installed
     __version__ = "0.0.0.dev0"
 
 from .bridge import make_dat_verifier
-from .grant import DAT_VERSION, build_grant, build_initial_bind, sign_grant, verify_grant_signature
+from .grant import (
+    DAT_VERSION,
+    build_grant,
+    build_initial_bind,
+    pq_signing_input,
+    sign_grant,
+    verify_grant_signature,
+)
 from .ledger import LedgerContext
+from .pq import (
+    PQ_EXTENSION_KEY,
+    PQ_KEY_SOURCES,
+    PQ_POLICIES,
+    PQ_PROFILE,
+    PQ_SIGNATURE_REASON,
+    PQ_STATUSES,
+    PQKeyResolver,
+    PQStoreUnavailable,
+    PQUnavailableError,
+    pq_available,
+)
 from .revocation import StaticRevocationList
 from .verify import (
     INDETERMINATE,
@@ -32,8 +51,10 @@ from .verify import (
     VIOLATED,
     ChainTrace,
     GrantNode,
+    PQGrantReport,
     Verdict,
     check_attenuation,
+    check_grant_signatures,
     parse_rfc3339,
     verify_authority_chain,
     verify_authority_chain_trace,
@@ -61,4 +82,18 @@ __all__ = [
     "SATISFIED",
     "VIOLATED",
     "INDETERMINATE",
+    # optional post-quantum signatures (SPEC §8.1; the `pq` extra)
+    "PQ_EXTENSION_KEY",
+    "PQ_KEY_SOURCES",
+    "PQ_POLICIES",
+    "PQ_PROFILE",
+    "PQ_SIGNATURE_REASON",
+    "PQ_STATUSES",
+    "PQGrantReport",
+    "PQKeyResolver",
+    "PQStoreUnavailable",
+    "PQUnavailableError",
+    "check_grant_signatures",
+    "pq_available",
+    "pq_signing_input",
 ]

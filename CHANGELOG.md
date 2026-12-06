@@ -4,6 +4,57 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] — unreleased
+
+Optional post-quantum signatures on grants (SPEC §8.1). Nothing changes for a
+caller that does not use them: the default output of `sign_grant` is
+byte-identical, the `dat/0.1` corpus is byte-identical, and a grant without the
+new container verifies exactly as before under the default policy.
+
+### Added
+- **Hybrid grants.** `sign_grant(..., pq_signer=, include_pq_pub=True)` adds one
+  or more ML-DSA (FIPS 204) signatures in `extensions["stellarminds.ai.hybrid_signatures"]`,
+  signed nested: ML-DSA over the envelope, then Ed25519 over the result, so
+  removing or altering the post-quantum signature breaks the Ed25519 one. The
+  format version stays `dat/0.1`; `extensions` is a new optional member that
+  verifiers MUST ignore when they do not know a key. `pq_signing_input(grant)`.
+- **Policies on every verify entry point** (`verify_grant`,
+  `verify_authority_chain(_trace)`, `make_dat_verifier`, new
+  `check_grant_signatures`): `pq_policy` (`classical`, `auto` default,
+  `pq-required`), `pq_key_resolver(grantor_did, alg, kid)` (a key is trusted for
+  one grantor only), `pq_binding_store`, `pq_trust_inline_pub`, `pq_pin_new`. A
+  post-quantum rejection is `VIOLATED(pq_signature)`. The chain walk applies the
+  same options to every ancestor, each against its own grantor.
+- **Separate reporting.** `Verdict` gains `classical_ok`, `pq_present`,
+  `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`,
+  `pq_grants` and `pq_verified`; "not checked" is never reported as verified.
+  These fields do not take part in `Verdict` equality.
+- **Pins are written last.** With `pq_pin_new`, a key is pinned only when the
+  whole verification is `SATISFIED`. A binding-store failure raises
+  `PQStoreUnavailable` instead of becoming a verdict.
+- The optional `pq` extra (`sm-signing[pq]>=0.3.1`). Without it the library
+  imports and behaves as before; a container is "not checked" under `auto` and
+  rejected under `pq-required`; a pin still rejects.
+- 13 post-quantum vectors in `vectors/dat/0.1-pq-signatures/` (SPEC §12.1), each
+  with the verdict of a verifier without the profile and, per policy and
+  configuration, of one with it. CI replays both corpora against sm-dat 0.3.0
+  from PyPI and runs the suite with and without the extra.
+- `examples/pq_hybrid_grant.py`.
+
+### Fixed
+- **Verdicts, not exceptions, for hostile values in fields that existed before.**
+  A wrong-typed value in the scope (a non-numeric cap, an unreadable allowlist, a
+  non-object `stateless`, an unknown `period`), a non-object action or receipt,
+  or a deeply nested value echoed into `detail` raised from `verify_grant`,
+  `check_attenuation` or the chain walk. Each is now `VIOLATED(malformed)`. The
+  guards only replace former exceptions: nothing 0.3.0 decided is decided
+  differently.
+- `grantor_did` and `signature` are length-checked before they are decoded.
+
+### Docs
+- SPEC §8 said the Ed25519 `signature` was multibase-encoded; it is, and always
+  was, standard base64. Corrected.
+
 ## [0.3.0] — 2026-11-11
 
 Audit 2026-11. Requires sm-arp ≥ 0.4.0.

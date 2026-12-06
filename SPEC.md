@@ -137,6 +137,12 @@ missing any of these is malformed and MUST verify as `VIOLATED(malformed)`.
   (e.g. a WebAuthn/passkey attestation reference). Out of normative scope in `0.1`; reserved.
 - **`signature`** — Ed25519 over the JCS-canonical envelope with `signature` removed, by
   `grantor_did`'s key (§8).
+- **`extensions`** — OPTIONAL object, part of the signed envelope, for optional profiles. Its keys
+  have the form `<namespace>.<field>`. This version defines one key,
+  `stellarminds.ai.hybrid_signatures`: the optional post-quantum signatures of §8.1. A verifier
+  MUST ignore keys it does not know (they are still covered by `signature`). An `extensions`
+  member that is not an object carries no extension. `extensions` is new in this revision; see
+  §8.1.2 for what verifiers that predate it do with it.
 
 > **Grantor control is a precondition the library cannot enforce.** A valid signature proves only
 > that whoever holds `grantor_did`'s key signed the grant — *not* that `grantor_did` is the human
@@ -244,6 +250,11 @@ Two relying-party switches tighten the defaults; neither loosens anything:
 | `require_revocation_source: bool` | `False` | A grant (or any ancestor, §6) that declares no `revocation` is `VIOLATED(no_revocation_source)`. The default keeps 0.1's rule — the revocation gate runs only for grants that declare a source — which makes a grant with `revocation: null` irrevocable by omission; a relying party that will not accept that sets this. |
 | `trusted_grantors: set[str] \| None` | `None` | The **root** grantor of authority MUST be in the set, else `VIOLATED(untrusted_grantor)`. This is the library-side half of obligation O1 (§5.4). `verify_grant` applies it to a root grant directly; for a child grant it cannot see the root and answers `INDETERMINATE(root_grantor_unresolved)` — the chain walk (§5.3, §6) resolves the root and applies the set there. An empty set trusts nobody. |
 
+Every verify function also takes the post-quantum options of §8.1 — `pq_policy` (default
+`"auto"`), `pq_key_resolver`, `pq_binding_store`, `pq_trust_inline_pub`, `pq_pin_new` — and applies
+them to every grant it authenticates. A grant without the optional container verifies exactly as
+before under the default.
+
 ### 5.1 Ordered decision procedure
 
 Checks run in order; the first non-SATISFIED result short-circuits and is returned.
@@ -253,13 +264,21 @@ Checks run in order; the first non-SATISFIED result short-circuits and is return
    the action's `issued_at` MUST be RFC 3339 **with a UTC offset** (a naive timestamp would be
    read in the verifier's local zone, making the verdict depend on where it runs). A timestamp
    that does not parse is `VIOLATED(malformed)` with the field named in `detail` — a verdict,
-   never an exception escaping the decision procedure.
+   never an exception escaping the decision procedure. The same holds for a value of the wrong
+   type anywhere in the grant, the action or the receipt (a cap that is not a number, an
+   allowlist that cannot be read as a set, an action that is not an object):
+   `VIOLATED(malformed)`, never an exception. `grantor_did` (64 characters) and `signature` (128
+   characters) are length-checked before they are decoded; a longer value is
+   `VIOLATED(bad_signature)`.
 1a. **Self-grant** — `grantor_did != grantee_did`, else `VIOLATED(self_grant)`. An agent cannot
     authorize itself; authority must originate with another party. Checked *before* signature so
     a validly-signed self-grant still fails. (This catches only the literal case — see the
     grantor-control precondition in §3.2 for the deeper one the library cannot detect.)
 2. **Signature** — `dat.signature` verifies over the JCS-canonical envelope under
-   `grantor_did`'s key, else `VIOLATED(bad_signature)`.
+   `grantor_did`'s key, else `VIOLATED(bad_signature)`. Then, for a grant whose Ed25519
+   signature verified, the optional post-quantum container is checked under `pq_policy`
+   (§8.1.4); a grant the policy rejects is `VIOLATED(pq_signature)`, with the cause in the
+   verdict's `pq_reason`.
 2a. **Grantor trust** — if `trusted_grantors` is supplied: a root grant's `grantor_did` MUST be
     in it, else `VIOLATED(untrusted_grantor)`; a child grant ⇒
     `INDETERMINATE(root_grantor_unresolved)` (the chain walk decides, §6).
@@ -404,7 +423,9 @@ Given an `authority_chain` entry `gid` (the **leaf**) and the `grants` map, a ve
    4. parent `grantor_did == grantee_did` ⇒ `VIOLATED(self_grant)`.
    5. **Every ancestor is a distinct signed grant, not a trusted data record**: parent signature
       fails ⇒ `VIOLATED(bad_signature)`. An unsigned or forged ancestor reached this way is exactly
-      as dangerous as one presented as the entry grant.
+      as dangerous as one presented as the entry grant. The parent's post-quantum container is
+      then checked under the same policy, resolver, binding store and switches as the leaf, with
+      the parent's own `grantor_did` as the grantor (§8.1.5) ⇒ `VIOLATED(pq_signature)`.
    6. **Continuity** — `child.grantor_did ≠ parent.grantee_did` ⇒ `VIOLATED(chain_discontinuity)`
       (closes splicing an ancestor from an unrelated delegation relationship).
    7. **Attenuation** — `check_attenuation(child, parent)` (§6.1) ⇒ `VIOLATED(attenuation_breach)`.
@@ -450,6 +471,11 @@ the grantor (or a `revocable_by` delegate). A verifier:
 network call to expire. Distributed/CRL-style and transparency-log revocation are deferred to
 `0.2+`.
 
+The library does not fetch or authenticate revocation lists: the `revocation_checker` is
+injected, and `StaticRevocationList` takes entries the caller already fetched and checked. The
+post-quantum policy of §8.1 therefore does not reach a revocation list; authenticating the list
+(and any post-quantum signature on it) is the checker's job until signed lists are specified.
+
 ---
 
 ## 8. Canonicalization and signature
@@ -459,11 +485,219 @@ Identical to ARP, by reuse of `sm_arp`:
 1. Remove `signature`.
 2. Canonicalize with JCS (RFC 8785).
 3. Ed25519-sign the canonical bytes with the **grantor's** key.
-4. `signature` is the multibase-encoded signature; the verifier re-derives the grantor key from
-   `grantor_did` (`did:key`) and checks it.
+4. `signature` is the standard base64 encoding (RFC 4648 §4, padded) of the 64-byte Ed25519
+   signature; the verifier re-derives the grantor key from `grantor_did` (`did:key`) and checks it.
+   (Earlier revisions of this section said "multibase"; the reference implementation and every
+   vector have always used base64.)
 
 A DAT and an ARP receipt are byte-compatible in their crypto envelope; a conformant `sm-dat`
 verifier and the ARP signing path MUST agree on the canonical bytes.
+
+### 8.1 Post-quantum signatures (optional)
+
+A grant is long-lived, and a forged grant is the most damaging forgery a verifier can accept:
+it makes every action under it look authorized. An attacker with a large enough quantum
+computer could forge Ed25519 signatures. This section lets a grantor add a post-quantum
+signature, ML-DSA (FIPS 204), next to the Ed25519 signature, and lets a verifier say what it
+requires of it. It follows the hybrid profile `sm-signing/hybrid/v1`, implemented by the
+`sm-signing` package on PyPI (the library's optional `pq` extra).
+
+- The Ed25519 signature is not removed, replaced or changed. It MUST verify under every policy.
+- The grantor's identity stays the Ed25519 `did:key` in `grantor_did`.
+- A grant that verifies today keeps verifying. The format version stays `dat/0.1`.
+- Hashing is out of scope: SHA-256 is used exactly as before.
+
+#### 8.1.1 The container
+
+A **hybrid grant** carries, in its `extensions` object (§3.2), the member
+`stellarminds.ai.hybrid_signatures`. Its value is the container:
+
+```json
+"extensions": {
+  "stellarminds.ai.hybrid_signatures": {
+    "v": 1,
+    "signatures": [
+      {"alg": "ml-dsa-65", "kid": "sha256:<64 lowercase hex>", "sig": "<base64>", "pub": "<multibase>"}
+    ]
+  }
+}
+```
+
+| Member | Requirement |
+|---|---|
+| `v` | MUST be `1`. |
+| `signatures` | A non-empty array of at most 8 entries. Two entries MUST NOT name the same key. |
+| `alg` | One of `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`. `ml-dsa-65` is the default and RECOMMENDED. Any other value, `ed25519` included, is an unknown `alg`. |
+| `kid` | `sha256:` and the lowercase hex SHA-256 of the raw public key. |
+| `sig` | Standard base64 with padding of the raw ML-DSA signature (pure ML-DSA, empty context). |
+| `pub` | OPTIONAL. Multibase (base58btc) of `varint(multicodec) ‖ raw public key`, multicodec `0x1210` / `0x1211` / `0x1212` for ML-DSA-44 / -65 / -87. A convenience, not a credential: a key only `pub` vouches for does not satisfy `pq-required` (§8.1.4). |
+
+A verifier MUST ignore container and entry members it does not know; they are still covered by
+both signatures.
+
+#### 8.1.2 Compatibility and rollout
+
+`dat/0.1` had no sanctioned extension point, so this revision adds one (`extensions`, §3.2) at the
+top level of the envelope instead of changing the format version. The reference verifier before
+this revision (sm-dat 0.3.0) checks the required fields only and ignores any other member, which
+its Ed25519 signature still covers. Measured, not assumed: CI installs sm-dat 0.3.0 from PyPI in
+its own environment and replays every vector, hybrid ones included (§12.1); it reaches the stated
+verdict on all of them. To such a verifier a hybrid grant is an ordinary grant: it neither checks
+nor rejects the post-quantum signature.
+
+Because `dat/0.1` never told verifiers to ignore unknown members, another implementation may
+reject them. **Deployments SHOULD upgrade verifiers before issuers start emitting hybrid
+grants**, and an issuer SHOULD confirm its relying parties accept a grant that carries
+`extensions` before it adds the container.
+
+#### 8.1.3 Signing (nested)
+
+1. Build the grant with `grantor_did` set and the container in place; each entry holds `alg`,
+   `kid` and, if used, `pub`, and no `sig`. If `grant_id` is derived (§3.2 convention), it is
+   derived from this envelope (without `grant_id`, `signature` and any `sig`), so it names the
+   grant's terms and its ML-DSA key(s), not the randomized signature.
+2. `C` = the canonical bytes of §8 (JCS, without `signature`) of that envelope, `grant_id`
+   included.
+3. The **post-quantum signing input** is the 20 ASCII bytes `sm-signing/hybrid/v1`, one `0x00`
+   byte, then `C`. Each entry's key signs it; the base64 of the signature becomes its `sig`.
+4. Compute `signature` exactly as §8 says, over the envelope as it now stands, `sig` values
+   included.
+
+The ML-DSA signature covers every signed member, `grantor_did`, `grant_id` and the entry's own
+`alg`/`kid`/`pub` included. The Ed25519 signature covers the container, so removing or altering
+a post-quantum signature breaks it. Signing the same grant twice gives different `sig` values
+(ML-DSA is randomized) and the same `grant_id`.
+
+#### 8.1.4 Verification, policies and reporting
+
+The container is checked only after the Ed25519 signature verified (§5.1 step 2). For each
+entry the key is found in this order: (1) the verifier's **key resolver**, asked
+`(grantor_did, alg, kid)` for every entry, with or without `pub`; a key it returns is the key that
+is used, and a `pub` that is a different key fails the entry (`key-conflict`); (2) otherwise the
+entry's own `pub`; (3) otherwise the key recorded in a pin for the grantor (§8.1.6). The SHA-256
+of the key MUST equal `kid`; the signature MUST verify over the input of §8.1.3, rebuilt from the
+received grant. The **key source** is `resolver`, `pinned` or `inline` (only `pub` vouches for it).
+`resolver` and `pinned` keys are **trusted keys**; `inline` keys are not.
+
+**A key is trusted for one grantor.** `grantor_did` is the identity whose Ed25519 key signed the
+grant being checked. A resolver MUST answer only with a key it holds for that grantor, never with
+one it holds for another, or any party whose key the verifier holds could sign as any other. A
+resolver that holds a key for the grantor and is asked about another `kid` SHOULD return the
+grantor's key anyway, so the entry fails (`kid-mismatch`) under `auto` too instead of being left
+to `pub`. A resolver that raises or returns anything but key bytes or "none" fails the grant
+(`resolver-error`) under every policy except `classical`.
+
+The policy is the verifier's choice, never the grant's; an unknown policy name is an error.
+
+| `pq_policy` | Rule |
+|---|---|
+| `classical` | The container is ignored (the behaviour before this revision). Resolver and binding store are not consulted. |
+| `auto` (default) | A container that is present and can be checked MUST verify: a failed entry rejects the grant. A container that cannot be checked (no key, no ML-DSA implementation), or no container, leaves the grant to its Ed25519 signature, and the result says the post-quantum signature was **not checked** and why. An inline key counts here and is reported as `inline`. For a pinned grantor, `auto` applies the rule of `pq-required` (§8.1.6). |
+| `pq-required` | A container MUST be present and at least one entry MUST verify under a **trusted key**; no entry may fail. A missing container, a missing key, an inline-only key and a missing ML-DSA implementation all reject. Fail closed. |
+
+An opt-in, `pq_trust_inline_pub`, lets an inline key satisfy `pq-required`. It is trust on first
+use: it shows that *some* ML-DSA key signed the grant, not that the key is the grantor's. It is
+off by default and the key source is still reported as `inline`.
+
+A rejection is `VIOLATED(pq_signature)`. Every verdict reports, separately from its status:
+`classical_ok` (Ed25519 verified / did not / not reached), `pq_present`, `pq_status`
+(`verified` / `failed` / `not-checked`), `pq_reason`, `pq_key_source`, `pq_pin_required`, and
+`pq_grants` (one report per grant whose signatures were checked). `not-checked` MUST NOT be
+reported, stored or displayed as `verified`.
+
+| `pq_reason` | `pq_status` | Meaning |
+|---|---|---|
+| `verified` | verified | A post-quantum signature verified. |
+| `policy-classical` | not-checked | Policy `classical`. |
+| `no-container` | not-checked | The grant carries no container. |
+| `key-unavailable` | not-checked | No key: no resolver answer, no `pub`, no pin that recorded one. |
+| `key-untrusted` | not-checked | It verifies only under the inline key and the policy requires a trusted key. |
+| `backend-unavailable` | not-checked | No ML-DSA implementation (the `pq` extra is not installed). |
+| `malformed-container` | failed | Not a well-formed version 1 container, or outside the limits of §8.1.7. |
+| `unknown-alg` | failed | An entry names an algorithm outside §8.1.1. |
+| `kid-mismatch` | failed | `kid` is not the SHA-256 of the key supplied for it. |
+| `key-conflict` | failed | `pub` is not the key the resolver returned. |
+| `bad-signature` | failed | The ML-DSA signature does not verify. |
+| `binding-mismatch` | failed | The verified key is not the one pinned for the grantor. |
+| `invalid-subject` | failed | A binding store is used and `grantor_did` is not a canonical Ed25519 `did:key`. |
+| `resolver-error` | failed | The resolver failed. |
+| `canonicalizer-error` | failed | The canonical bytes could not be produced. |
+| `not-evaluated` | not-checked | Verification stopped before the check (malformed, self-grant, bad Ed25519 signature). |
+
+A verifier without an ML-DSA implementation (the library without its `pq` extra) does not
+examine the container. It accepts under `auto` with `not-checked` / `backend-unavailable`,
+rejects under `pq-required`, never reports `verified`, and still honours a pin: a grant from a
+pinned grantor is rejected under `auto` as well, because a missing implementation must not undo a
+pin.
+
+#### 8.1.5 Every grant a verdict rests on
+
+`verify_authority_chain` / `verify_authority_chain_trace` apply the same policy, resolver,
+binding store and switches to every grant they authenticate: each `authority_chain` entry and
+each of its ancestors (§6.2 step 2.5). Each grant is checked against its **own** `grantor_did`,
+so the principal's key does not vouch for a sub-grant the agent signed, and the verifier needs a
+trusted key for each grantor in the chain under `pq-required`. No nested check falls back to the
+defaults. The aggregate verdict reports the weakest post-quantum status of the grants it rests
+on, and lists them in `pq_grants`. `make_dat_verifier` (§9) passes the options to every DAT it
+checks; it can answer sm-arp only with pass or fail, so a DAT accepted under `auto` with its
+post-quantum signature not checked is a pass there, and a caller that must not accept that uses
+`pq-required`. Initial-bind grants are neutral in a chain and are not authenticated at all
+(§3.0); revocation lists are outside this section (§7).
+
+#### 8.1.6 Key binding and pins
+
+The Ed25519 `did:key` stays the grantor's name; the ML-DSA key is a second key of that grantor.
+In every hybrid grant each key signs a statement naming the other (§8.1.3). The hybrid profile
+also defines a standalone key-binding object signed by both keys; a verifier checks it before
+recording the key it names.
+
+A verifier MAY keep a **binding store**: per grantor (the canonical `grantor_did`), one pinned
+ML-DSA key and when it was first seen. When the store holds a pin for the grantor, under `auto`
+as well as `pq-required`: a signature from the pinned key MUST verify (no container, a stripped
+container and an unchecked entry are rejected, and `pq_pin_required` is true); a grant whose only
+verified signatures come from other keys is `binding-mismatch`. A store without a pin for the
+grantor changes nothing.
+
+**Verification does not pin.** It reads the store and never writes it, unless the caller sets
+`pq_pin_new`. Then a key is pinned for a grantor that has none, only if every entry verified, and
+**only after the whole verification is `SATISFIED`**: a grant (or chain) that is `VIOLATED` or
+`INDETERMINATE` at any step — scope, time, grantee, revocation, attenuation, another entry —
+leaves no pin. Under `pq-required` such a request pins only a key the resolver vouches for, unless
+`pq_trust_inline_pub` is also set. Pinning is atomic per grantor. A binding store that fails is
+reported to the caller as an error (`PQStoreUnavailable`), never turned into a verdict.
+
+#### 8.1.7 Limits and hostile input
+
+Everything in a container is written by whoever sends the grant. Before anything is decoded:
+at most 8 entries; `pub` at most 4,096 characters; `sig` at most 8,192; `kid` exactly 71;
+nesting inside the container at most 32 levels and 1,024 objects and arrays in total. Over a
+limit is `malformed-container`. With a binding store, a `grantor_did` longer than 64 characters
+is `invalid-subject`. Verification MUST return a verdict, never raise, for any shape, type, size
+or depth of anything the sender controls. Only caller mistakes (an unknown policy, a non-`bool`
+switch, `pq_pin_new` without a store) raise.
+
+#### 8.1.8 Size
+
+One `ml-dsa-65` entry adds about 7.3 KB of JSON with `pub` and about 4.6 KB without it
+(`ml-dsa-44`: about 5.2 / 3.4 KB; `ml-dsa-87`: about 9.9 / 6.4 KB). A small `ml-dsa-65` hybrid
+grant is about 8.0 KB with `pub` and 5.3 KB without; the same grant without the container is
+about 0.75 KB. A hybrid grant SHOULD travel
+in a message body, not an HTTP header field. If it must travel in a header, omit `pub` and give
+verifiers the key through a resolver or a pin. An ML-DSA public key SHOULD NOT be used as an
+identity; the identity stays the Ed25519 `did:key`.
+
+#### 8.1.9 Limitation
+
+Once Ed25519 is breakable, a binding is only as good as the record of it made **before** that
+point. An attacker who can forge Ed25519 signatures can produce a hybrid grant, or a key-binding
+object, that ties an ML-DSA key of their own to any grantor; nothing inside the object tells it
+from a genuine one. What does is a record that predates the break: a pin in the verifier's
+store, or a key the verifier's resolver got from a source it trusts. Bindings SHOULD therefore
+be pinned or logged early, while Ed25519 still holds; `issued_at` or any other timestamp inside a
+signed object MUST NOT be used as that record. For the same reason `auto` does not protect
+against an Ed25519 forger (they can strip the container, or replace it with one made by their
+own key and carried in `pub`); `pq-required` with trusted keys does, and so does a pin under
+`auto`, exactly as far as those records are older than the forgery.
 
 ---
 
@@ -554,24 +788,36 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 | Surface | Role |
 |---------|------|
 | `build_grant(...)` | Construct an unsigned envelope (validates structure). |
-| `sign_grant(grantor, grant)` | JCS-canonicalize + Ed25519-sign by the grantor. |
+| `sign_grant(grantor, grant, *, pq_signer=None, include_pq_pub=True)` | JCS-canonicalize + Ed25519-sign by the grantor. With `pq_signer` (an ML-DSA signer, or several, from the `pq` extra) the grant is hybrid (§8.1.3); without it the output is byte-for-byte what it always was. |
 | `verify_grant(grant, action, issued_at, *, agent_did, receipt_id="", ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | The §5 decision procedure → `Verdict`. `agent_did` is required (0.3.0). |
 | `verify_authority_chain(receipt, grants, *, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §5.3 multi-grant aggregation over a completed receipt, with the §6.2 chain walk per entry. Supersedes ARP's thinner same-named check for DAT-envelope grants (§9.1). |
 | `verify_authority_chain_trace(receipt, grants, ...)` | §5.3a: same aggregate plus the per-node `chains` trace. Same keyword options. |
 | `make_dat_verifier(*, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §9: the `dat_verifier` callback for `sm_arp.verify_authority_chain`. Binds `grantor_did` to the receipt's `principal_did` before anything else. |
 | `parse_rfc3339(ts)` | The verifier's timestamp parser: aware UTC datetime, or `None` for anything that is not an RFC 3339 string with an offset. Never raises. |
 | `LedgerContext` | Holds prior receipts and sums by `grant_id` + window. `from_receipts(receipts, grant_id)` filters in memory — the ARP store (`ReceiptLog`/`AgencyLog`) only `append`s today, so a future upstream `ReceiptLog.by_grant(grant_id, window)` would slot in here without changing callers. |
-| `verify_grant_signature(grant)` | Just the JCS/Ed25519 signature check (a `verify_grant` stage, exposed alone). |
+| `verify_grant_signature(grant)` | Just the JCS/Ed25519 signature check (a `verify_grant` stage, exposed alone). Ed25519 only: it ignores the post-quantum container. |
+| `check_grant_signatures(grant, *, pq_policy="auto", pq_key_resolver=None, pq_binding_store=None, pq_trust_inline_pub=False, pq_pin_new=False)` | §5.1 steps 1–2 alone: structure, Ed25519 and the post-quantum container under the policy, as a `Verdict` with the §8.1.4 report. No scope, time, grantee or revocation check. |
+| `pq_signing_input(grant)` | The exact bytes an ML-DSA key signs for a hybrid grant (§8.1.3). |
+| `pq_available()` | Whether the `pq` extra is installed (`pip install 'sm-dat[pq]'`). |
 | `check_attenuation(child, parent)` | §6.1: a child grant may only narrow — every scope dimension, both window ends, currency, predicate and `max_depth`. |
 | `StaticRevocationList(entries, *, fetched_at, max_age_seconds=86400)` | A revocation checker over a fetched list: revoked / known-live / **stale ⇒ None (INDETERMINATE)**. |
 | `build_initial_bind(...)` | §3.3: the principal↔agent binding grant — authorizes nothing by itself. |
-| `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool. |
+| `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool — plus the signature report of §8.1.4 (`classical_ok`, `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`, `pq_grants`, and the `pq_verified` property: `True` / `False` / `None` for not checked). The report fields do not take part in equality. |
+
+Every verify entry point above (`verify_grant`, `verify_authority_chain`,
+`verify_authority_chain_trace`, `make_dat_verifier`, `check_grant_signatures`) takes the same five
+post-quantum keyword arguments: `pq_policy` (`"classical"`, `"auto"` default, `"pq-required"`),
+`pq_key_resolver(grantor_did, alg, kid) -> bytes | None`, `pq_binding_store` (an object with
+`get(subject)` and `pin(subject, alg, kid, *, pub=None)`, e.g. the in-memory store of the hybrid
+profile), `pq_trust_inline_pub` and `pq_pin_new`.
 
 *Not in 0.1:* a `GrantStore` (persistent grant/revocation-list store for grantors) is
 roadmap — grants and revocation lists are plain dicts/lists you persist yourself today.
 
 Dependencies: `sm-arp` (identity, canonicalization, signature, Agency Log), `jcs`,
-`cryptography`. No transport, no framework.
+`cryptography`. No transport, no framework. Optional: the `pq` extra installs `sm-signing[pq]`
+(≥ 0.3.1, PyPI), which implements the hybrid profile of §8.1; it is imported only when a
+container or a binding store has to be examined.
 
 ---
 
@@ -608,6 +854,29 @@ reference verifier. Minimum coverage for `0.1`:
 
 The negative and INDETERMINATE cases are the point — they are where an over-eager verifier
 silently grants authority it cannot justify.
+
+### 12.1 Post-quantum profile corpus
+
+The optional profile of §8.1 has its own corpus, `vectors/dat/0.1-pq-signatures/`, kept apart so
+that the `dat/0.1` corpus above stays byte-identical. Each vector has the shape of a `dat/0.1`
+vector plus `"profile": "pq-signatures"`, and states two expectations:
+
+- `expect` — the verdict of a verifier **without** the profile. Every `dat/0.1` verifier MUST
+  reach it; it is the compatibility requirement of §8.1.2 in testable form. CI replays both
+  corpora against sm-dat 0.3.0 from PyPI (`vectors/_replay_released.py`).
+- `expected_pq` — per policy (`auto`, `pq-required`), the verdict and the `pq_status`,
+  `pq_reason` and `pq_key_source` of a verifier **with** the profile, in the vector's base
+  configuration (a resolver over `pq_trusted_keys` if present; no binding store; inline keys not
+  trusted), and in each `pq_variants` configuration (trusted keys, pinned keys, the inline opt-in).
+
+Coverage: hybrid with and without `pub`; tampered ML-DSA signature; `kid` mismatch; unknown
+`alg`; malformed container; no container and a stripped container (with a pinned variant); an
+attacker's container with its own key in `pub`; a key trusted for one grantor presented for
+another; and chains whose root is hybrid, plain, or carries a wrong ML-DSA signature.
+
+ML-DSA signing is randomized, so these files are not reproducible byte for byte:
+`vectors/_generate_pq.py` writes only missing files (`--force` re-signs all of them), and tests
+read the committed files.
 
 ---
 
