@@ -22,16 +22,26 @@ new container verifies exactly as before under the default policy.
   `verify_authority_chain(_trace)`, `make_dat_verifier`, new
   `check_grant_signatures`): `pq_policy` (`classical`, `auto` default,
   `pq-required`), `pq_key_resolver(grantor_did, alg, kid)` (a key is trusted for
-  one grantor only), `pq_binding_store`, `pq_trust_inline_pub`, `pq_pin_new`. A
+  one grantor only), `pq_binding_store`, `pq_trust_inline_pub`, `pq_pin_new`
+  (not on `make_dat_verifier`). A
   post-quantum rejection is `VIOLATED(pq_signature)`. The chain walk applies the
   same options to every ancestor, each against its own grantor.
 - **Separate reporting.** `Verdict` gains `classical_ok`, `pq_present`,
   `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`,
   `pq_grants` and `pq_verified`; "not checked" is never reported as verified.
   These fields do not take part in `Verdict` equality.
-- **Pins are written last.** With `pq_pin_new`, a key is pinned only when the
-  whole verification is `SATISFIED`. A binding-store failure raises
-  `PQStoreUnavailable` instead of becoming a verdict.
+- **Pins are written last, and only for a trusted key.** With `pq_pin_new`, a
+  key is pinned only when the whole verification is `SATISFIED`, and only if the
+  verifier's resolver returned it; a key that only the grant's own `pub` carries
+  is pinned only with `pq_trust_inline_pub=True` (trust on first use), under
+  every policy. The pins of one verification are written all or none, and
+  commits are serialised. `make_dat_verifier` never pins (the caller pins with
+  `check_grant_signatures` once its own checks have passed). A binding-store
+  failure raises `PQStoreUnavailable` instead of becoming a verdict.
+- **With a resolver, an inline-only key is untrusted under `auto` too.** It is
+  reported `not-checked` / `key-untrusted` and the grant rests on its Ed25519
+  signature, as a grant without a container would; `pq_verified` is never
+  `True` for it.
 - The optional `pq` extra (`sm-signing[pq]>=0.3.1`). Without it the library
   imports and behaves as before; a container is "not checked" under `auto` and
   rejected under `pq-required`; a pin still rejects.
@@ -50,6 +60,9 @@ new container verifies exactly as before under the default policy.
   guards only replace former exceptions: nothing 0.3.0 decided is decided
   differently.
 - `grantor_did` and `signature` are length-checked before they are decoded.
+- The `make_dat_verifier` callback returns a failure (`violated:malformed`)
+  instead of raising for a DAT or receipt that is not an object, a receipt
+  without `action`, or a non-string `grant_id`.
 
 ### Docs
 - SPEC §8 said the Ed25519 `signature` was multibase-encoded; it is, and always

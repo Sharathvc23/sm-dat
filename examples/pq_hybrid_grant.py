@@ -80,8 +80,14 @@ def main() -> None:
     print("stripped, auto            :", describe(plain))
     assert plain.ok and not plain.pq_present
 
+    # A pin is written only for a key the verifier trusts (here: its resolver's),
+    # never for a key that only the grant's own `pub` vouches for.
     pins = InMemoryBindingStore()
     verify_grant(grant, buy, WHEN, agent_did=AGENT.did, pq_binding_store=pins, pq_pin_new=True)
+    assert pins.get(PRINCIPAL.did) is None
+    verify_grant(grant, buy, WHEN, agent_did=AGENT.did, pq_key_resolver=principal_key, pq_binding_store=pins,
+                 pq_pin_new=True)
+    assert pins.get(PRINCIPAL.did) is not None
     pinned = verify_grant(stripped, buy, WHEN, agent_did=AGENT.did, pq_binding_store=pins)
     print("stripped, principal pinned:", describe(pinned))
     assert not pinned.ok and pinned.pq_pin_required

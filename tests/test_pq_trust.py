@@ -53,6 +53,7 @@ from sm_dat import (
     PQ_EXTENSION_KEY,
     PQStoreUnavailable,
     StaticRevocationList,
+    check_grant_signatures,
     make_dat_verifier,
     sign_grant,
     verify_authority_chain,
@@ -114,15 +115,52 @@ def test_sub_grant_signed_with_the_principals_key_is_rejected(policy: str) -> No
     assert (v.status, v.reason, v.pq_status) == ("VIOLATED", "pq_signature", "failed")
 
 
-def test_an_exact_resolver_leaves_an_unknown_kid_to_pub_which_pq_required_does_not_trust() -> None:
+def test_an_unknown_key_is_not_an_inline_key_once_a_resolver_is_supplied() -> None:
+    """A resolver that answers "none" for this grantor's kid does not hand the
+    entry to its own ``pub`` (SPEC §8.1.4): the key is untrusted under both
+    policies, so ``auto`` accepts on Ed25519 alone (as for a stripped container)
+    and never reports the grant as post-quantum verified."""
     crossed = hybrid(Q, KEYS["P"])
     exact = resolver_for((P, KEYS["P"]), (Q, KEYS["Q"]), exact=True)
     v = verify(crossed, "pq-required", pq_key_resolver=exact)
     assert (v.status, v.pq_status, v.pq_reason, v.pq_key_source) == ("VIOLATED", "not-checked", "key-untrusted",
                                                                      "inline")
-    # Under auto an inline key counts, and says so: nobody but the grant vouches for it.
     v = verify(crossed, "auto", pq_key_resolver=exact)
+    assert (v.status, v.pq_status, v.pq_reason, v.pq_key_source) == ("SATISFIED", "not-checked", "key-untrusted",
+                                                                     "inline")
+    assert v.pq_verified is None and "accepted under 'auto'" in v.pq_detail
+    # A resolver that knows nothing of the grantor at all is the same.
+    v = verify(hybrid(P, KEYS["X"]), "auto", pq_key_resolver=resolver_for((Q, KEYS["Q"])))
+    assert (v.status, v.pq_status, v.pq_reason, v.pq_verified) == ("SATISFIED", "not-checked", "key-untrusted", None)
+    # The explicit opt-in counts the inline key again, and still says where it came from.
+    v = verify(crossed, "auto", pq_key_resolver=exact, pq_trust_inline_pub=True)
+    assert (v.status, v.pq_status, v.pq_key_source, v.pq_verified) == ("SATISFIED", "verified", "inline", True)
+    # Without any resolver an inline key still verifies under auto, reported as inline.
+    v = verify(crossed, "auto")
     assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "inline")
+
+
+def test_a_wrong_signature_under_an_untrusted_inline_key_still_rejects_under_auto() -> None:
+    forged = forge(hybrid(P, KEYS["X"]), P, flip_pq_signature)
+    for resolver in (resolver_for((Q, KEYS["Q"])), resolver_for((P, KEYS["P"]), exact=True)):
+        v = verify(forged, "auto", pq_key_resolver=resolver)
+        assert (v.status, v.reason, v.pq_status, v.pq_reason) == ("VIOLATED", "pq_signature", "failed",
+                                                                  "bad-signature")
+
+
+def test_a_pinned_grantor_under_auto_with_a_resolver_still_needs_the_pinned_key() -> None:
+    s = store()
+    pin(s, P, KEYS["P"])
+    resolver = resolver_for((Q, KEYS["Q"]))  # knows nothing of P
+    v = verify(hybrid(P, KEYS["X"]), "auto", pq_key_resolver=resolver, pq_binding_store=s)
+    assert (v.status, v.reason, v.pq_reason, v.pq_pin_required) == ("VIOLATED", "pq_signature", "binding-mismatch",
+                                                                    True)
+    stripped = forge(hybrid(P, KEYS["P"]), P, lambda g: g.pop("extensions"))
+    v = verify(stripped, "auto", pq_key_resolver=resolver, pq_binding_store=s)
+    assert (v.status, v.pq_reason, v.pq_pin_required) == ("VIOLATED", "no-container", True)
+    assert "pinned post-quantum key" in v.pq_detail and v.pq_detail.startswith("rejected under 'auto'")
+    v = verify(hybrid(P, KEYS["P"], include_pq_pub=False), "auto", pq_key_resolver=resolver, pq_binding_store=s)
+    assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "pinned")
 
 
 # --- keys the grant brings with it --------------------------------------------------
@@ -215,14 +253,106 @@ def test_no_verification_pins_unless_asked() -> None:
     assert s.get(P.did) is None and s.get(A.did) is None
 
 
-def test_pin_is_written_when_satisfied() -> None:
+def test_pin_is_written_when_satisfied_for_a_key_the_resolver_vouches_for() -> None:
+    resolver = resolver_for((P, KEYS["P"]), (A, KEYS["A"]))
+    for policy in ("auto", "pq-required"):
+        s = store()
+        assert verify(hybrid(P, KEYS["P"]), policy, pq_key_resolver=resolver, pq_binding_store=s, pq_pin_new=True).ok
+        assert s.get(P.did) is not None and s.get(P.did).kid == kid_of(KEYS["P"])  # type: ignore[union-attr]
+        root, s2 = hybrid(P, KEYS["P"]), store()
+        kid = child_of(root, signer=KEYS["A"])
+        assert verify_authority_chain(receipt(kid), grants(root, kid), pq_policy=policy, pq_key_resolver=resolver,
+                                      pq_binding_store=s2, pq_pin_new=True).ok
+        assert s2.get(P.did) is not None and s2.get(A.did) is not None
+
+
+def test_an_inline_key_is_pinned_only_with_the_explicit_trust_on_first_use_opt_in() -> None:
+    for policy in ("auto", "pq-required"):
+        s = store()
+        v = verify(hybrid(P, KEYS["P"]), policy, pq_binding_store=s, pq_pin_new=True, pq_trust_inline_pub=True)
+        assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "inline")
+        assert s.get(P.did) is not None and s.get(P.did).kid == kid_of(KEYS["P"])  # type: ignore[union-attr]
+    # Without the opt-in, the same genuine grant is accepted under auto and pins nothing.
     s = store()
-    assert verify(hybrid(P, KEYS["P"]), pq_binding_store=s, pq_pin_new=True).ok
-    assert s.get(P.did) is not None and s.get(P.did).kid == kid_of(KEYS["P"])  # type: ignore[union-attr]
-    root, s2 = hybrid(P, KEYS["P"]), store()
-    kid = child_of(root, signer=KEYS["A"])
-    assert verify_authority_chain(receipt(kid), grants(root, kid), pq_binding_store=s2, pq_pin_new=True).ok
-    assert s2.get(P.did) is not None and s2.get(A.did) is not None
+    assert verify(hybrid(P, KEYS["P"]), "auto", pq_binding_store=s, pq_pin_new=True).ok
+    assert s.get(P.did) is None
+
+
+def _widened_with_attacker_key(include_pub: bool = True) -> dict[str, Any]:
+    """The attack of SPEC §8.1.9: someone who can forge P's Ed25519 signature
+    and holds no ML-DSA key of P's widens a genuine grant, signs a fresh
+    container with an ML-DSA key of their own and re-signs Ed25519."""
+    def widen(g: dict[str, Any]) -> None:
+        g.pop("extensions")
+        g["scope"]["stateless"]["amount_cents_per_action_max"] = 10**9
+
+    body = forge(hybrid(P, KEYS["P"]), P, widen)
+    body.pop("signature")
+    return sign_grant(P, body, pq_signer=KEYS["X"], include_pq_pub=include_pub)
+
+
+@pytest.mark.parametrize("resolver_kind", ["none", "exact", "unknown-grantor"])
+def test_a_forged_grant_with_the_attackers_pub_never_pins_its_key(resolver_kind: str) -> None:
+    """SPEC §8.1.6: auto + pq_pin_new must not pin an inline-only key, so the
+    attacker cannot lock the real signer out. Four steps: the forgery pins
+    nothing; the attacker's key then satisfies nothing; the genuine grant is
+    still accepted; with the explicit opt-in a pin is written (trust on first use)."""
+    resolver = {"none": None,
+                "exact": resolver_for((P, KEYS["P"]), exact=True),  # P's real key; None for any other kid
+                "unknown-grantor": resolver_for((Q, KEYS["Q"]))}[resolver_kind]
+    kw: dict[str, Any] = {} if resolver is None else {"pq_key_resolver": resolver}
+    forged, s = _widened_with_attacker_key(), store()
+
+    # 1. auto accepts the forgery on Ed25519 (SPEC §8.1.9) but pins nothing.
+    v = verify(forged, "auto", pq_binding_store=s, pq_pin_new=True, **kw)
+    assert v.ok and v.pq_key_source == "inline"
+    if resolver is not None:  # a resolver was supplied: the inline key is not reported as verified
+        assert (v.pq_status, v.pq_reason, v.pq_verified) == ("not-checked", "key-untrusted", None)
+    assert s.get(P.did) is None
+    # the same through the chain walk and the signature-only entry point
+    kid = child_of(forged, signer=KEYS["A"])
+    assert verify_authority_chain(receipt(kid), grants(forged, kid), pq_binding_store=s, pq_pin_new=True, **kw).ok
+    assert check_grant_signatures(forged, pq_binding_store=s, pq_pin_new=True, **kw).ok
+    assert s.get(P.did) is None
+
+    # 2. With no pin, the attacker's key (sent without pub) satisfies nothing under pq-required.
+    v = verify(_widened_with_attacker_key(include_pub=False), "pq-required", pq_binding_store=s, **kw)
+    assert (v.status, v.reason) == ("VIOLATED", "pq_signature")
+
+    # 3. The genuine grant is still accepted, and verified where the verifier trusts P's key.
+    genuine = hybrid(P, KEYS["P"])
+    assert verify(genuine, "auto", pq_binding_store=s, **kw).ok
+    if resolver_kind == "exact":
+        v = verify(genuine, "pq-required", pq_binding_store=s, **kw)
+        assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "resolver")
+
+    # 4. With the explicit opt-in the forgery's key IS pinned: that is what trust
+    # on first use means, and why it is off by default.
+    s4 = store()
+    assert verify(forged, "auto", pq_binding_store=s4, pq_pin_new=True, pq_trust_inline_pub=True, **kw).ok
+    assert s4.get(P.did) is not None and s4.get(P.did).kid == kid_of(KEYS["X"])  # type: ignore[union-attr]
+
+
+def test_a_forged_grant_is_rejected_and_pins_nothing_with_the_reference_resolver() -> None:
+    s = store()
+    for policy in ("auto", "pq-required"):
+        v = verify(_widened_with_attacker_key(), policy, pq_key_resolver=resolver_for((P, KEYS["P"])),
+                   pq_binding_store=s, pq_pin_new=True)
+        assert (v.status, v.pq_reason) == ("VIOLATED", "kid-mismatch")
+    assert s.get(P.did) is None
+
+
+def test_with_two_entries_only_a_trusted_key_can_be_pinned() -> None:
+    """A grant carrying P's real key and the attacker's inline key: whatever the
+    verifier pins for P, it is never the attacker's key."""
+    body = {k: v for k, v in hybrid(P, KEYS["P"]).items() if k not in ("signature", "extensions")}
+    two = sign_grant(P, body, pq_signer=[KEYS["P"], KEYS["X"]])
+    s = store()
+    v = verify(two, "auto", pq_key_resolver=resolver_for((P, KEYS["P"]), exact=True), pq_binding_store=s,
+               pq_pin_new=True)
+    assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "resolver")
+    pinned = s.get(P.did)
+    assert pinned is None or pinned.kid == kid_of(KEYS["P"])
 
 
 def _expired(g: dict[str, Any]) -> Any:
@@ -235,7 +365,8 @@ def test_a_grant_rejected_after_its_signatures_leaves_no_pin(case: str) -> None:
     s = store()
     g = hybrid(P, KEYS["P"], revocation={"revocation_lookup_uri": "https://x.example/r"}) \
         if case == "revocation_unknown" else hybrid(P, KEYS["P"])
-    kw: dict[str, Any] = dict(agent_did=A.did, pq_binding_store=s, pq_pin_new=True)
+    kw: dict[str, Any] = dict(agent_did=A.did, pq_binding_store=s, pq_pin_new=True,
+                              pq_key_resolver=resolver_for((P, KEYS["P"])))
     when, action = WHEN, buy()
     if case == "expired":
         when = "2026-07-01T00:00:00Z"
@@ -245,10 +376,11 @@ def test_a_grant_rejected_after_its_signatures_leaves_no_pin(case: str) -> None:
         kw["agent_did"] = A2.did
     elif case == "pq_required_no_key":
         kw["pq_policy"] = "pq-required"
+        del kw["pq_key_resolver"]
     v = verify_grant(g, action, when, **kw)
     assert not v.ok
-    if case != "pq_required_no_key":
-        assert v.classical_ok is True and v.pq_status == "verified"  # it would have been pinnable
+    if case != "pq_required_no_key":  # it would have been pinnable: verified under a resolver key
+        assert (v.classical_ok, v.pq_status, v.pq_key_source) == (True, "verified", "resolver")
     assert s.get(P.did) is None
 
 
@@ -267,17 +399,72 @@ def test_a_rejected_chain_leaves_no_pin_for_any_grantor(case: str) -> None:
     elif case == "ancestor_revoked":
         live = StaticRevocationList([{"grant_id": root["grant_id"], "revoked_at": "2026-04-09T00:00:00Z"}],
                                     fetched_at=WHEN)
-    trace = verify_authority_chain_trace(rc, gs, revocation_checker=live, pq_binding_store=s, pq_pin_new=True)
+    res = resolver_for((P, KEYS["P"]), (A, KEYS["A"]))
+    trace = verify_authority_chain_trace(rc, gs, revocation_checker=live, pq_key_resolver=res, pq_binding_store=s,
+                                         pq_pin_new=True)
     assert not trace.aggregate.ok
     assert s.get(P.did) is None and s.get(A.did) is None
     # The same chain, accepted, pins both.
     if case == "leaf_scope":
         rc["action"] = buy(2500)
-        assert verify_authority_chain(rc, gs, revocation_checker=live, pq_binding_store=s, pq_pin_new=True).ok
+        assert verify_authority_chain(rc, gs, revocation_checker=live, pq_key_resolver=res, pq_binding_store=s,
+                                      pq_pin_new=True).ok
         assert s.get(P.did) is not None and s.get(A.did) is not None
 
 
-def test_bridge_pins_only_an_accepted_dat_and_passes_the_policy() -> None:
+def test_concurrent_commits_write_all_of_a_chains_pins_or_none() -> None:
+    """Two verifications commit at once: a chain staging pins for P and A, and a
+    grant from A staging a different key for A. The store is slow to write P, so
+    without serialised commits the grant's pin for A lands between the chain's
+    read and write passes, and the rejected chain leaves P pinned. Pins are
+    all-or-nothing per verification: whichever commits second writes nothing."""
+    import threading
+
+    from sm_signing import InMemoryBindingStore
+
+    writing_p = threading.Event()
+
+    class SlowStore(InMemoryBindingStore):
+        def pin(self, subject: str, alg: Any, kid: str, *, pub: str | None = None) -> Any:
+            if subject == P.did:
+                writing_p.set()
+                time.sleep(0.3)
+            return super().pin(subject, alg, kid, pub=pub)
+
+    s = SlowStore()
+    root = hybrid(P, KEYS["P"])
+    kid = child_of(root, signer=KEYS["A"])
+    rogue = sign_grant(A, terms(grantee=A2), pq_signer=KEYS["X"])  # A's grant under another ML-DSA key
+    results: dict[str, Any] = {}
+
+    def chain() -> None:
+        results["chain"] = verify_authority_chain(
+            receipt(kid), grants(root, kid), pq_key_resolver=resolver_for((P, KEYS["P"]), (A, KEYS["A"])),
+            pq_binding_store=s, pq_pin_new=True)
+
+    def single() -> None:
+        writing_p.wait(5)
+        results["single"] = verify(rogue, "auto", agent=A2, pq_key_resolver=resolver_for((A, KEYS["X"])),
+                                   pq_binding_store=s, pq_pin_new=True)
+
+    threads = [threading.Thread(target=chain), threading.Thread(target=single)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    chain_v, single_v = results["chain"], results["single"]
+    assert chain_v.ok != single_v.ok  # exactly one of them wins
+    if chain_v.ok:
+        assert s.get(P.did).kid == kid_of(KEYS["P"]) and s.get(A.did).kid == kid_of(KEYS["A"])  # type: ignore[union-attr]
+        assert single_v.pq_reason == "binding-mismatch"
+    else:  # the chain lost: it wrote nothing, P included
+        assert s.get(P.did) is None and s.get(A.did).kid == kid_of(KEYS["X"])  # type: ignore[union-attr]
+
+
+def test_bridge_never_pins_and_passes_the_policy() -> None:
+    """The bridge sees one DAT, not the caller's whole receipt verification, so
+    it never pins (SPEC §8.1.6). The caller pins afterwards, through
+    check_grant_signatures, once everything it checks has passed."""
     from sm_arp import build_action, dat_grant_payload, issue_receipt
     from sm_arp import verify_authority_chain as arp_chain
 
@@ -290,12 +477,30 @@ def test_bridge_pins_only_an_accepted_dat_and_passes_the_policy() -> None:
             category="purchase", human_summary="x", amount_cents=cents, currency="USD",
             counterparty_label="domain:stationery.example", granted_by_receipt_id=g["receipt_id"]))
 
-    s = store()
-    over = make_dat_verifier(pq_binding_store=s, pq_pin_new=True)
-    res = arp_chain(act(999_999), {g["receipt_id"]: g}, dats={dat["grant_id"]: dat}, dat_verifier=over)
+    with pytest.raises(TypeError):
+        make_dat_verifier(pq_binding_store=store(), pq_pin_new=True)  # type: ignore[call-arg]
+    s, res_p = store(), resolver_for((P, KEYS["P"]))
+    bridge = make_dat_verifier(pq_key_resolver=res_p, pq_binding_store=s)
+    res = arp_chain(act(999_999), {g["receipt_id"]: g}, dats={dat["grant_id"]: dat}, dat_verifier=bridge)
     assert not res.ok and s.get(P.did) is None
-    res = arp_chain(act(1000), {g["receipt_id"]: g}, dats={dat["grant_id"]: dat}, dat_verifier=over)
-    assert res.ok and s.get(P.did) is not None
+    res = arp_chain(act(1000), {g["receipt_id"]: g}, dats={dat["grant_id"]: dat}, dat_verifier=bridge)
+    assert res.ok and s.get(P.did) is None
+    # The caller pins after its own checks have passed, with the same policy and resolver.
+    assert check_grant_signatures(dat, pq_key_resolver=res_p, pq_binding_store=s, pq_pin_new=True).ok
+    assert s.get(P.did) is not None and s.get(P.did).kid == kid_of(KEYS["P"])  # type: ignore[union-attr]
+    # From then on the bridge holds P to the pinned key, under auto too.
+    other = sign_grant(P, {k: v for k, v in dat.items() if k not in ("signature", "extensions")},
+                       pq_signer=KEYS["X"])
+    g2 = issue_receipt(P, principal_did=P.did, action=build_action(
+        category="authority_granted", human_summary="granted", machine_payload=dat_grant_payload(other)))
+    act2 = issue_receipt(A, principal_did=P.did, issued_at=WHEN, action=build_action(
+        category="purchase", human_summary="x", amount_cents=1000, currency="USD",
+        counterparty_label="domain:stationery.example", granted_by_receipt_id=g2["receipt_id"]))
+    assert arp_chain(act2, {g2["receipt_id"]: g2}, dats={other["grant_id"]: other},
+                     dat_verifier=make_dat_verifier()).ok  # unpinned: X's inline key is fine under auto
+    res = arp_chain(act2, {g2["receipt_id"]: g2}, dats={other["grant_id"]: other},
+                    dat_verifier=make_dat_verifier(pq_binding_store=s))
+    assert not res.ok and res.detail == "violated:pq_signature"
 
     strict = make_dat_verifier(pq_policy="pq-required")
     res = arp_chain(act(1000), {g["receipt_id"]: g}, dats={dat["grant_id"]: dat}, dat_verifier=strict)

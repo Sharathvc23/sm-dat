@@ -33,11 +33,19 @@ another grantor is not a trusted key for this one. ``pq-required`` counts only a
 key the verifier trusts (resolver or pin): a signature that verifies under
 nothing but the grant's own ``pub`` is ``not-checked`` / ``key-untrusted`` there,
 because whoever can forge the Ed25519 signature can put a key of their own in
-``pub``.
+``pub``. Under ``auto`` the same holds as soon as the verifier supplies a
+resolver; the grant is then accepted on its Ed25519 signature, as one without a
+container would be, and is never reported as post-quantum verified.
+
+**A pin is only ever written for a trusted key.** With ``pq_pin_new`` a key is
+pinned only if the resolver returned it, or, with ``pq_trust_inline_pub``, if
+the grant's own ``pub`` carried it (trust on first use); under every policy, and
+only after the whole verification is ``SATISFIED``.
 """
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -95,12 +103,15 @@ PQ_SIGNATURE_REASON = "pq_signature"
 #:
 #: It is asked for every container entry, with or without ``pub``, and a key it
 #: returns is the key that is used: it is checked against ``kid``, and an entry
-#: whose ``pub`` is a different key fails (``key-conflict``). A resolver that
-#: holds a key for the grantor and is asked about another ``kid`` should return
-#: the grantor's key all the same: the entry then fails (``kid-mismatch``) under
-#: ``auto`` as well as ``pq-required``, instead of being left to the grant's own
-#: ``pub``. If it raises, or returns anything but key bytes or ``None``, the
-#: grant is rejected (``resolver-error``).
+#: whose ``pub`` is a different key fails (``key-conflict``). When it returns
+#: ``None``, the entry's own ``pub`` is not trusted in its place: the entry is
+#: ``not-checked`` / ``key-untrusted`` (rejected under ``pq-required``, left to
+#: the Ed25519 signature under ``auto``) unless ``pq_trust_inline_pub`` is set.
+#: A resolver that holds a key for the grantor and is asked about another
+#: ``kid`` should return the grantor's key all the same: the entry then fails
+#: (``kid-mismatch``) and the grant is rejected under ``auto`` too. If it raises,
+#: or returns anything but key bytes or ``None``, the grant is rejected
+#: (``resolver-error``).
 PQKeyResolver = Callable[[str, str, str], bytes | None]
 
 _INSTALL_HINT = "install the 'pq' extra: pip install 'sm-dat[pq]'"
@@ -279,6 +290,10 @@ def signing_input(container: Any, canonical_for: Callable[[dict[str, Any]], byte
     return message
 
 
+#: Held by :meth:`PinStage.commit` across its read and write passes.
+_COMMIT_LOCK = threading.RLock()
+
+
 class PinStage:
     """A binding store that holds new pins back until the verdict is in.
 
@@ -324,31 +339,41 @@ class PinStage:
         self._staged = {}
 
     def commit(self) -> str | None:
-        """Write the staged pins to the verifier's store.
+        """Write the staged pins to the verifier's store, all of them or none.
 
-        Returns ``None`` when every pin was written, otherwise the reason one was
-        refused: another verification pinned a different key for that grantor in
-        the meantime. The store is read for every staged grantor before anything
-        is written, so a conflict that already exists writes nothing. Each write
-        is the store's own atomic compare-and-set.
+        Returns ``None`` when every pin was written, otherwise the reason they
+        were refused: another verification pinned a different key for one of the
+        grantors in the meantime. Every staged grantor is read before anything is
+        written, so a conflict writes nothing, and the read and write passes run
+        under one lock shared by every commit in this process, so two
+        verifications by this library cannot interleave between them. Each write
+        is also the store's own atomic compare-and-set.
+
+        The binding-store interface has no transaction and no delete. A store that
+        other code writes to directly can therefore still pin a conflicting key
+        between the two passes; then the commit stops at that grantor, returns the
+        conflict, and pins already written for earlier grantors stay (each one a
+        key this verification verified). A deployment where that matters gives
+        the store a single writer, or serialises its own writers with this one.
         """
         from sm_signing import BindingConflict
 
         staged, self._staged = self._staged, {}
-        for subject, binding in staged.items():
-            current = self._store.get(subject)
-            if current is not None and (current.alg, current.kid) != (binding.alg, binding.kid):
-                return (
-                    f"{subject} was pinned to {current.alg} {current.kid} while this "
-                    f"grant was being verified; refusing {binding.alg} {binding.kid}"
-                )
-        for subject, binding in staged.items():
-            try:
-                written = self._store.pin(subject, binding.alg, binding.kid, pub=binding.pub)
-            except BindingConflict as exc:
-                return str(exc)
-            if (written.alg, written.kid) != (binding.alg, binding.kid):
-                return f"{subject} is pinned to {written.alg} {written.kid}; refusing {binding.alg} {binding.kid}"
+        with _COMMIT_LOCK:
+            for subject, binding in staged.items():
+                current = self._store.get(subject)
+                if current is not None and (current.alg, current.kid) != (binding.alg, binding.kid):
+                    return (
+                        f"{subject} was pinned to {current.alg} {current.kid} while this "
+                        f"grant was being verified; refusing {binding.alg} {binding.kid}"
+                    )
+            for subject, binding in staged.items():
+                try:
+                    written = self._store.pin(subject, binding.alg, binding.kid, pub=binding.pub)
+                except BindingConflict as exc:
+                    return str(exc)
+                if (written.alg, written.kid) != (binding.alg, binding.kid):
+                    return f"{subject} is pinned to {written.alg} {written.kid}; refusing {binding.alg} {binding.kid}"
         return None
 
 
@@ -508,26 +533,80 @@ def check(
         return _check_without_implementation(present, required=required, binding_store=pq.store, subject=subject)
     if present and container is None:
         return PQCheck(False, True, PQ_FAILED, "malformed-container", "container must be a JSON object")
+    # A verifier that supplied a resolver has said which keys it trusts. Under
+    # `auto` a key that only the grant's own `pub` vouches for is then not a
+    # trusted key either: the entry is `not-checked` / `key-untrusted`, exactly as
+    # under `pq-required`, and the grant rests on its Ed25519 signature, as a grant
+    # without a container would (SPEC §8.1.4). The profile implementation applies
+    # that rule only under `pq-required`, so the check runs under that policy and
+    # the decision is taken back to `auto` below.
+    inline_untrusted = pq.policy == "auto" and pq.resolver is not None and not pq.trust_inline_pub
     try:
         result = verify_hybrid(
             container if present else None,
             canonical_for,
             classical_ok=True,
-            policy=pq.policy,
+            policy="pq-required" if inline_untrusted else pq.policy,
             resolver=_resolver_for_grantor(pq.resolver, subject),
             binding_store=pq.store,
             subject=subject if pq.store is not None else None,
             trust_inline_pub=pq.trust_inline_pub,
-            pin_new=pq.stage is not None,
+            pin_new=_may_pin(pq),
         )
     except RecursionError:
         return PQCheck(False, present, PQ_FAILED, "malformed-container", "container is nested too deeply to process")
+    status, detail = str(result.pq_status), str(result.detail)
+    accepted = bool(result.accepted)
+    if inline_untrusted:
+        accepted, detail = _as_auto(status, detail, pinned=bool(result.pin_required), subject=subject)
     return PQCheck(
-        bool(result.accepted),
+        accepted,
         present,
-        str(result.pq_status),
+        status,
         str(result.reason),
-        str(result.detail),
+        detail,
         key_source=None if result.key_source is None else str(result.key_source),
         pin_required=bool(result.pin_required),
     )
+
+
+def _may_pin(pq: PQContext) -> bool:
+    """Whether a check may stage a pin (``pq_pin_new``) at all.
+
+    A pin is written only for a key the verifier vouches for: one its resolver
+    returned. A key that only the grant's own ``pub`` vouches for is pinned only
+    when the caller also set ``pq_trust_inline_pub`` (trust on first use). This
+    holds under every policy. Without it, whoever can forge the grantor's Ed25519
+    signature could pin an ML-DSA key of their own, after which the pin would
+    reject every genuine grant of that grantor. With no resolver and no opt-in
+    every key a check could verify is inline (or already pinned, and an existing
+    pin is never re-pinned), so nothing may be staged. With a resolver and no
+    opt-in the check runs under the trusted-key rule (see :func:`check`), so only
+    resolver keys verify and only they can be staged.
+    """
+    return pq.stage is not None and (pq.resolver is not None or pq.trust_inline_pub)
+
+
+_STRICT_PREFIXES = ("accepted under 'pq-required': ", "rejected under 'pq-required': ")
+
+
+def _as_auto(status: str, detail: str, *, pinned: bool, subject: str) -> tuple[bool, str]:
+    """The ``auto`` decision for a check that ran under the trusted-key rule.
+
+    A pinned grantor needs a verified signature from the pinned key under
+    ``auto`` as well, so the strict decision stands. Otherwise only a failed entry
+    rejects; ``not-checked`` (an untrusted inline key, no key, no container)
+    leaves the grant to its Ed25519 signature. ``detail`` is reworded to name the
+    policy the caller chose.
+    """
+    accepted = status == PQ_VERIFIED if pinned else status != PQ_FAILED
+    why = detail
+    for prefix in _STRICT_PREFIXES:
+        if detail.startswith(prefix):
+            why = detail[len(prefix):]
+            break
+    if accepted:
+        return True, f"accepted under 'auto' (a key resolver was supplied, so only trusted keys count): {why}"
+    if pinned and status == PQ_NOT_CHECKED:
+        why = f"{subject} has a pinned post-quantum key, so a verified signature from that key is required; {why}"
+    return False, f"rejected under 'auto': {why}"

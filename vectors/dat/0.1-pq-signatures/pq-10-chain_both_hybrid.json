@@ -118,8 +118,8 @@
       "expected_pq": {
         "auto": {
           "pq_key_source": "inline",
-          "pq_reason": "verified",
-          "pq_status": "verified",
+          "pq_reason": "key-untrusted",
+          "pq_status": "not-checked",
           "reason": "ok",
           "status": "SATISFIED"
         },

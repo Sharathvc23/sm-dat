@@ -293,7 +293,7 @@ add("chain_both_hybrid",
                          "expected_pq": both(ok("verified", "verified", "resolver"))},
         "only-agent-trusted": {"description": "Only the agent's key is trusted; the root rests on its inline key.",
                                "pq_trusted_keys": trusted((A, PQ_A)),
-                               "expected_pq": {"auto": ok("verified", "verified", "inline"),
+                               "expected_pq": {"auto": ok("not-checked", "key-untrusted", "inline"),
                                                "pq-required": rej("not-checked", "key-untrusted", "inline")}},
     })
 

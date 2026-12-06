@@ -251,9 +251,10 @@ Two relying-party switches tighten the defaults; neither loosens anything:
 | `trusted_grantors: set[str] \| None` | `None` | The **root** grantor of authority MUST be in the set, else `VIOLATED(untrusted_grantor)`. This is the library-side half of obligation O1 (§5.4). `verify_grant` applies it to a root grant directly; for a child grant it cannot see the root and answers `INDETERMINATE(root_grantor_unresolved)` — the chain walk (§5.3, §6) resolves the root and applies the set there. An empty set trusts nobody. |
 
 Every verify function also takes the post-quantum options of §8.1 — `pq_policy` (default
-`"auto"`), `pq_key_resolver`, `pq_binding_store`, `pq_trust_inline_pub`, `pq_pin_new` — and applies
-them to every grant it authenticates. A grant without the optional container verifies exactly as
-before under the default.
+`"auto"`), `pq_key_resolver`, `pq_binding_store`, `pq_trust_inline_pub`, `pq_pin_new` (except
+`make_dat_verifier`, which never pins, §8.1.6) — and applies them to every grant it
+authenticates. A grant without the optional container verifies exactly as before under the
+default.
 
 ### 5.1 Ordered decision procedure
 
@@ -581,10 +582,13 @@ received grant. The **key source** is `resolver`, `pinned` or `inline` (only `pu
 
 **A key is trusted for one grantor.** `grantor_did` is the identity whose Ed25519 key signed the
 grant being checked. A resolver MUST answer only with a key it holds for that grantor, never with
-one it holds for another, or any party whose key the verifier holds could sign as any other. A
-resolver that holds a key for the grantor and is asked about another `kid` SHOULD return the
-grantor's key anyway, so the entry fails (`kid-mismatch`) under `auto` too instead of being left
-to `pub`. A resolver that raises or returns anything but key bytes or "none" fails the grant
+one it holds for another, or any party whose key the verifier holds could sign as any other.
+**An unknown key is not an inline key:** when the verifier supplied a resolver and it returns
+"none" for this grantor's `kid`, the entry's own `pub` is not trusted in its place (see `auto`
+below). A resolver that holds a key for the grantor and is asked about another `kid` SHOULD return
+the grantor's key anyway, so the entry fails (`kid-mismatch`) and the grant is rejected under
+`auto` too, instead of being accepted on its Ed25519 signature with the entry not checked. A
+resolver that raises or returns anything but key bytes or "none" fails the grant
 (`resolver-error`) under every policy except `classical`.
 
 The policy is the verifier's choice, never the grant's; an unknown policy name is an error.
@@ -592,12 +596,13 @@ The policy is the verifier's choice, never the grant's; an unknown policy name i
 | `pq_policy` | Rule |
 |---|---|
 | `classical` | The container is ignored (the behaviour before this revision). Resolver and binding store are not consulted. |
-| `auto` (default) | A container that is present and can be checked MUST verify: a failed entry rejects the grant. A container that cannot be checked (no key, no ML-DSA implementation), or no container, leaves the grant to its Ed25519 signature, and the result says the post-quantum signature was **not checked** and why. An inline key counts here and is reported as `inline`. For a pinned grantor, `auto` applies the rule of `pq-required` (§8.1.6). |
+| `auto` (default) | A container that is present and can be checked MUST verify: a failed entry rejects the grant. A container that cannot be checked (no key, no ML-DSA implementation), or no container, leaves the grant to its Ed25519 signature, and the result says the post-quantum signature was **not checked** and why. When the verifier supplied **no resolver**, an inline key counts and the result says `verified` with key source `inline`. When it **supplied a resolver**, a key that only `pub` vouches for is not trusted: the entry is `not-checked` / `key-untrusted` and the grant is left to its Ed25519 signature, exactly as one whose container was stripped would be; it is never reported as `verified`. A wrong signature under such a key still fails the grant. For a pinned grantor, `auto` applies the rule of `pq-required` (§8.1.6). |
 | `pq-required` | A container MUST be present and at least one entry MUST verify under a **trusted key**; no entry may fail. A missing container, a missing key, an inline-only key and a missing ML-DSA implementation all reject. Fail closed. |
 
-An opt-in, `pq_trust_inline_pub`, lets an inline key satisfy `pq-required`. It is trust on first
-use: it shows that *some* ML-DSA key signed the grant, not that the key is the grantor's. It is
-off by default and the key source is still reported as `inline`.
+An opt-in, `pq_trust_inline_pub`, makes an inline key count as trusted: it satisfies
+`pq-required`, is `verified` under `auto` with a resolver, and may be pinned (§8.1.6). It is trust
+on first use: it shows that *some* ML-DSA key signed the grant, not that the key is the
+grantor's. It is off by default and the key source is still reported as `inline`.
 
 A rejection is `VIOLATED(pq_signature)`. Every verdict reports, separately from its status:
 `classical_ok` (Ed25519 verified / did not / not reached), `pq_present`, `pq_status`
@@ -611,7 +616,7 @@ reported, stored or displayed as `verified`.
 | `policy-classical` | not-checked | Policy `classical`. |
 | `no-container` | not-checked | The grant carries no container. |
 | `key-unavailable` | not-checked | No key: no resolver answer, no `pub`, no pin that recorded one. |
-| `key-untrusted` | not-checked | It verifies only under the inline key and the policy requires a trusted key. |
+| `key-untrusted` | not-checked | It verifies only under the inline key, which is not trusted: under `pq-required`, or under `auto` when the verifier supplied a resolver (in both cases unless `pq_trust_inline_pub`). |
 | `backend-unavailable` | not-checked | No ML-DSA implementation (the `pq` extra is not installed). |
 | `malformed-container` | failed | Not a well-formed version 1 container, or outside the limits of §8.1.7. |
 | `unknown-alg` | failed | An entry names an algorithm outside §8.1.1. |
@@ -639,7 +644,7 @@ so the principal's key does not vouch for a sub-grant the agent signed, and the 
 trusted key for each grantor in the chain under `pq-required`. No nested check falls back to the
 defaults. The aggregate verdict reports the weakest post-quantum status of the grants it rests
 on, and lists them in `pq_grants`. `make_dat_verifier` (§9) passes the options to every DAT it
-checks; it can answer sm-arp only with pass or fail, so a DAT accepted under `auto` with its
+checks (it never pins, §8.1.6); it can answer sm-arp only with pass or fail, so a DAT accepted under `auto` with its
 post-quantum signature not checked is a pass there, and a caller that must not accept that uses
 `pq-required`. Initial-bind grants are neutral in a chain and are not authenticated at all
 (§3.0); revocation lists are outside this section (§7).
@@ -662,9 +667,29 @@ grantor changes nothing.
 `pq_pin_new`. Then a key is pinned for a grantor that has none, only if every entry verified, and
 **only after the whole verification is `SATISFIED`**: a grant (or chain) that is `VIOLATED` or
 `INDETERMINATE` at any step — scope, time, grantee, revocation, attenuation, another entry —
-leaves no pin. Under `pq-required` such a request pins only a key the resolver vouches for, unless
-`pq_trust_inline_pub` is also set. Pinning is atomic per grantor. A binding store that fails is
-reported to the caller as an error (`PQStoreUnavailable`), never turned into a verdict.
+leaves no pin.
+
+**Only a trusted key is ever pinned, under every policy.** A pin is written only for a key the
+verifier's resolver returned. A key that only the grant's own `pub` vouches for is pinned only
+when the caller also sets `pq_trust_inline_pub` (explicit trust on first use); otherwise the grant
+is still judged by its policy, but nothing is pinned. Without this rule, whoever can forge the
+grantor's Ed25519 signature could have an ML-DSA key of their own pinned, and the pin would then
+reject every genuine grant of that grantor, even at a verifier whose resolver holds the real key.
+
+The pins of one verification (one per grantor of a chain) are written all or none: every grantor
+is read first, so a conflicting pin already in the store writes nothing, and the library
+serialises its own commits, so two verifications cannot interleave between the read and the
+writes. Each write is the store's own compare-and-set. The store interface has no transaction, so
+a writer that bypasses the library can still pin a conflicting key in between; the verification
+is then `VIOLATED(pq_signature)` with `binding-mismatch`, and pins already written for earlier
+grantors of that chain (each a key it verified) remain. A store shared with such writers needs a
+single writer. A binding store that fails is reported to the caller as an error
+(`PQStoreUnavailable`), never turned into a verdict.
+
+`make_dat_verifier` (§9) never pins. It checks one DAT, but the receipt that cites it is
+authenticated by the caller, before or after, so a pin written there could outlive a rejected
+receipt. A caller that pins does so once its whole verification has succeeded, with
+`check_grant_signatures(dat, ..., pq_pin_new=True)` and the same policy, resolver and store.
 
 #### 8.1.7 Limits and hostile input
 
@@ -792,7 +817,7 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 | `verify_grant(grant, action, issued_at, *, agent_did, receipt_id="", ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | The §5 decision procedure → `Verdict`. `agent_did` is required (0.3.0). |
 | `verify_authority_chain(receipt, grants, *, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §5.3 multi-grant aggregation over a completed receipt, with the §6.2 chain walk per entry. Supersedes ARP's thinner same-named check for DAT-envelope grants (§9.1). |
 | `verify_authority_chain_trace(receipt, grants, ...)` | §5.3a: same aggregate plus the per-node `chains` trace. Same keyword options. |
-| `make_dat_verifier(*, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §9: the `dat_verifier` callback for `sm_arp.verify_authority_chain`. Binds `grantor_did` to the receipt's `principal_did` before anything else. |
+| `make_dat_verifier(*, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §9: the `dat_verifier` callback for `sm_arp.verify_authority_chain`. Binds `grantor_did` to the receipt's `principal_did` before anything else. A DAT or receipt that is not an object, or a receipt without `action`, is a failure (`violated:malformed`), never an exception. |
 | `parse_rfc3339(ts)` | The verifier's timestamp parser: aware UTC datetime, or `None` for anything that is not an RFC 3339 string with an offset. Never raises. |
 | `LedgerContext` | Holds prior receipts and sums by `grant_id` + window. `from_receipts(receipts, grant_id)` filters in memory — the ARP store (`ReceiptLog`/`AgencyLog`) only `append`s today, so a future upstream `ReceiptLog.by_grant(grant_id, window)` would slot in here without changing callers. |
 | `verify_grant_signature(grant)` | Just the JCS/Ed25519 signature check (a `verify_grant` stage, exposed alone). Ed25519 only: it ignores the post-quantum container. |
@@ -805,11 +830,12 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 | `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool — plus the signature report of §8.1.4 (`classical_ok`, `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`, `pq_grants`, and the `pq_verified` property: `True` / `False` / `None` for not checked). The report fields do not take part in equality. |
 
 Every verify entry point above (`verify_grant`, `verify_authority_chain`,
-`verify_authority_chain_trace`, `make_dat_verifier`, `check_grant_signatures`) takes the same five
+`verify_authority_chain_trace`, `make_dat_verifier`, `check_grant_signatures`) takes the same
 post-quantum keyword arguments: `pq_policy` (`"classical"`, `"auto"` default, `"pq-required"`),
 `pq_key_resolver(grantor_did, alg, kid) -> bytes | None`, `pq_binding_store` (an object with
 `get(subject)` and `pin(subject, alg, kid, *, pub=None)`, e.g. the in-memory store of the hybrid
-profile), `pq_trust_inline_pub` and `pq_pin_new`.
+profile), `pq_trust_inline_pub` and, except on `make_dat_verifier` (which never pins, §8.1.6),
+`pq_pin_new`.
 
 *Not in 0.1:* a `GrantStore` (persistent grant/revocation-list store for grantors) is
 roadmap — grants and revocation lists are plain dicts/lists you persist yourself today.

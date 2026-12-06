@@ -105,7 +105,12 @@ print(v.status, v.reason, v.pq_status, v.pq_reason, v.pq_key_source)
   otherwise accepts on Ed25519 while saying the post-quantum signature was **not checked** and
   why. `"pq-required"` needs a signature verified under a key *you* trust: from your
   `pq_key_resolver`, asked about each grant's own grantor, or pinned in a `pq_binding_store`. A
-  key the grant carries in `pub` does not count there. `"classical"` ignores the container.
+  key the grant carries in `pub` does not count there, nor under `"auto"` once you supply a
+  resolver (the grant is then accepted on Ed25519 and reported `not-checked` / `key-untrusted`).
+  `"classical"` ignores the container.
+- `pq_pin_new=True` pins a grantor's key only after the whole verification succeeded, and only a
+  key your resolver returned; a key from the grant's own `pub` is pinned only with
+  `pq_trust_inline_pub=True` (trust on first use). `make_dat_verifier` never pins.
 - Every verdict reports `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
   `not-checked`), `pq_reason` and `pq_key_source` separately from its status. A post-quantum
   rejection is `VIOLATED(pq_signature)`. The chain walk applies the policy to every ancestor.

@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 from pq_support import A, A2, P, WHEN, buy, pq_usable
-from sm_arp import build_action
+from sm_arp import VerifyResult, build_action
 
 from sm_dat import (
     LedgerContext,
@@ -29,6 +29,7 @@ from sm_dat import (
     build_grant,
     check_attenuation,
     check_grant_signatures,
+    make_dat_verifier,
     sign_grant,
     verify_authority_chain,
     verify_grant,
@@ -169,3 +170,28 @@ def test_degenerate_values_that_used_to_verify_still_do() -> None:
     assert verify_grant(nocap, odd, WHEN, agent_did=A.did, revocation_checker=LIVE).ok
     assert verify_grant(G, ACTION, WHEN, agent_did=A.did, receipt_id=7, ledger_context=LEDGER,  # type: ignore[arg-type]
                         revocation_checker=LIVE).ok
+
+
+def test_the_bridge_callback_returns_a_failure_instead_of_raising() -> None:
+    """sm-arp calls the bridge with whatever DAT and receipt it was given; a
+    hostile one is a failed check, never an exception (SPEC §8.1.7)."""
+    callback = make_dat_verifier(ledger_contexts={G["grant_id"]: LEDGER}, revocation_checker=LIVE)
+    rc = {"principal_did": P.did, "issuer_did": A.did, "issued_at": WHEN, "receipt_id": "r", "action": ACTION}
+    assert callback(G, rc).ok  # the well-formed case passes
+    for value in HOSTILE:
+        for dat, receipt in ((value, rc), (G, value)):
+            res = callback(dat, receipt)
+            assert isinstance(res, VerifyResult) and not res.ok
+            if not isinstance(value, dict):  # an object is a DAT / receipt, just a wrong one
+                assert res.detail == "violated:malformed"
+        for key in ("issuer_did", "issued_at", "action", "receipt_id", "principal_did"):
+            res = callback(G, {**rc, key: value})
+            assert isinstance(res, VerifyResult)
+        for key in ("grant_id", "grantor_did"):
+            res = callback({**G, key: value}, rc)
+            assert isinstance(res, VerifyResult) and not res.ok
+    for missing in ("action", "issued_at"):
+        res = callback(G, {k: v for k, v in rc.items() if k != missing})
+        assert (res.ok, res.detail) == (False, "violated:malformed")
+    res = callback({**G, "grant_id": ["unhashable"]}, rc)  # used to raise TypeError in the ledger lookup
+    assert (res.ok, res.detail) == (False, "violated:malformed")
