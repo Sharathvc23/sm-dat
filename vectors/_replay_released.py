@@ -9,6 +9,10 @@ both corpora: the plain ``vectors/dat/0.1/`` one and the hybrid grants of
 §8.1.2 in testable form: a hybrid grant is an ordinary grant to a verifier that
 has never heard of the container.
 
+A vector with ``since`` tests a check first made in that release; against an
+older release it is listed as skipped, not replayed. A vector with
+``presented_as`` supplies a grant under a key other than its own ``grant_id``.
+
 Usage: ``python -I vectors/_replay_released.py <vectors dir> [expected version]``.
 Run it with ``-I`` from outside the source tree, so that the installed release is
 what gets imported. Uses only the API of sm-dat 0.3.0. Against a release that
@@ -21,6 +25,7 @@ from __future__ import annotations
 import inspect
 import json
 import pathlib
+import re
 import sys
 
 import sm_dat
@@ -59,10 +64,15 @@ def verdict(v):
         return verify_grant(v["grant"], v["action"], v["issued_at"], agent_did=v.get("agent_did"),
                             receipt_id=v.get("receipt_id", ""), ledger_context=ledger,
                             revocation_checker=_revocation(v), **_policy(v))
-    grants = {g["grant_id"]: g for g in v["grants"]}
+    presented_as = v.get("presented_as", {})
+    grants = {presented_as.get(g["grant_id"], g["grant_id"]): g for g in v["grants"]}
     ledgers = ({gid: LedgerContext.from_receipts(v["ledger"], gid) for gid in grants} if v.get("ledger") else None)
     return verify_authority_chain(v["receipt"], grants, ledger_contexts=ledgers,
                                   revocation_checker=_revocation(v), **_policy(v))
+
+
+def _version(text):
+    return tuple(int(re.match(r"\d*", part).group() or 0) for part in text.split(".")[:3])
 
 
 def main() -> int:
@@ -73,9 +83,13 @@ def main() -> int:
         print(f"expected sm_dat {want_version}")
         return 2
     files = sorted(root.glob("*/*.json"))
-    bad = 0
+    bad = skipped = 0
     for path in files:
         v = json.loads(path.read_text())
+        if "since" in v and _version(sm_dat.__version__) < _version(v["since"]):
+            skipped += 1
+            print(f"skip {path.parent.name}/{path.name}: tests a check added in {v['since']}")
+            continue
         got = verdict(v)
         ok = [got.status, got.reason] == v["expect"]
         bad += not ok
@@ -87,8 +101,9 @@ def main() -> int:
                 f"({got.pq_reason})" if LEGACY else "(verifier without the profile)")
         print(f"{'ok  ' if ok else 'FAIL'} {path.parent.name}/{path.name}: {got.status} {got.reason}{pq}"
               + ("" if ok else f" (expected {v['expect']})"))
-    print(f"{len(files) - bad}/{len(files)} vectors reach their stated verdict")
-    return 1 if bad or not files else 0
+    replayed = len(files) - skipped
+    print(f"{replayed - bad}/{replayed} vectors reach their stated verdict ({skipped} skipped: newer than this release)")
+    return 1 if bad or not replayed else 0
 
 
 if __name__ == "__main__":

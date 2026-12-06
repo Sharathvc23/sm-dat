@@ -34,13 +34,20 @@ def _policy(v):
     }
 
 
+def _grants_map(v):
+    """A chain vector's grants, keyed by the id each is presented under: its own
+    ``grant_id`` unless the vector's ``presented_as`` maps it to another key."""
+    presented_as = v.get("presented_as", {})
+    return {presented_as.get(g["grant_id"], g["grant_id"]): g for g in v["grants"]}
+
+
 def _chain_inputs(v):
     """A vector's receipt / grants / ledgers, whatever its kind. A ``grant``
     vector is lifted into a one-entry authority_chain over the same action,
     agent and timestamp — the shape ``verify_authority_chain`` sees when a
     receipt cites exactly that grant."""
     if v["kind"] == "chain":
-        grants = {g["grant_id"]: g for g in v["grants"]}
+        grants = _grants_map(v)
         ledgers = ({gid: LedgerContext.from_receipts(v.get("ledger", []), gid) for gid in grants}
                    if v.get("ledger") else None)
         return v["receipt"], grants, ledgers

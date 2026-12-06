@@ -8,8 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 Optional post-quantum signatures on grants (SPEC §8.1). Nothing changes for a
 caller that does not use them: the default output of `sign_grant` is
-byte-identical, the `dat/0.1` corpus is byte-identical, and a grant without the
-new container verifies exactly as before under the default policy.
+byte-identical, the existing `dat/0.1` vectors are byte-identical (one is
+added, see Fixed), and a grant without the new container verifies as before
+under the default policy.
 
 ### Added
 - **Hybrid grants.** `sign_grant(..., pq_signer=, include_pq_pub=True)` adds one
@@ -48,7 +49,8 @@ new container verifies exactly as before under the default policy.
 - 13 post-quantum vectors in `vectors/dat/0.1-pq-signatures/` (SPEC §12.1), each
   with the verdict of a verifier without the profile and, per policy and
   configuration, of one with it. CI replays both corpora against sm-dat 0.3.0
-  from PyPI and runs the suite with and without the extra.
+  from PyPI (skipping vectors marked `since` a later release) and runs the
+  suite with and without the extra.
 - `examples/pq_hybrid_grant.py`.
 
 ### Fixed
@@ -60,6 +62,11 @@ new container verifies exactly as before under the default policy.
   guards only replace former exceptions: nothing 0.3.0 decided is decided
   differently.
 - `grantor_did` and `signature` are length-checked before they are decoded.
+- The chain walk checks that each grant it uses carries, as its own
+  `grant_id`, the id it was looked up under (an `authority_chain` entry or a
+  child's `parent_grant_id`); otherwise the chain is
+  `VIOLATED(grant_id_mismatch)` (SPEC §6.2). New vector
+  `60-subdelegation_parent_presented_under_another_id`.
 - The `make_dat_verifier` callback returns a failure (`violated:malformed`)
   instead of raising for a DAT or receipt that is not an object, a receipt
   without `action`, or a non-string `grant_id`.

@@ -415,12 +415,16 @@ the ledger.
 Given an `authority_chain` entry `gid` (the **leaf**) and the `grants` map, a verifier MUST:
 
 1. **Leaf structure** — `_structure(leaf)` (§5.1 step 1) and the action's `issued_at`, else
-   `VIOLATED(malformed)`.
+   `VIOLATED(malformed)`. The leaf's own `grant_id` MUST equal `gid`, the id it was looked up
+   under, else `VIOLATED(grant_id_mismatch)`.
 2. **Walk leaf → root** along `parent_grant_id`. At each link, with `child` the current grant
    and `parent` the one it names, stop at the first non-SATISFIED result:
    1. `parent_grant_id` already visited ⇒ `VIOLATED(chain_cycle)` (a cycle has no root).
    2. parent not in `grants` ⇒ `VIOLATED(grant_not_found)`.
-   3. parent fails structure (§5.1 step 1) ⇒ `VIOLATED(malformed)`.
+   3. parent fails structure (§5.1 step 1) ⇒ `VIOLATED(malformed)`; the parent's own
+      `grant_id` is not `parent_grant_id` ⇒ `VIOLATED(grant_id_mismatch)`. A grant is used only
+      under its own id, so every later step, revocation included, is about the grant actually
+      supplied.
    4. parent `grantor_did == grantee_did` ⇒ `VIOLATED(self_grant)`.
    5. **Every ancestor is a distinct signed grant, not a trusted data record**: parent signature
       fails ⇒ `VIOLATED(bad_signature)`. An unsigned or forged ancestor reached this way is exactly
@@ -868,7 +872,8 @@ reference verifier. Minimum coverage for `0.1`:
 - depth exceeded — bound read from the **root**, with a within-bound control; a leaf declaring a
   larger `max_depth` than its root ⇒ attenuation_breach; a `parent_grant_id` cycle ⇒ chain_cycle;
 - ancestor checks in the chain walk: ancestor_revoked, ancestor revocation with no checker ⇒
-  INDETERMINATE, ancestor live, ancestor_not_yet_valid, ancestor_expired;
+  INDETERMINATE, ancestor live, ancestor_not_yet_valid, ancestor_expired; a parent supplied under
+  an id other than its own `grant_id` ⇒ grant_id_mismatch;
 - policy switches: `require_revocation_source` (refused / satisfied, incl. on an ancestor),
   `trusted_grantors` (untrusted / trusted, on a root and on a chain's root, and a child grant
   verified alone ⇒ root_grantor_unresolved); `agent_did=None` ⇒ grantee_unbound;
@@ -880,6 +885,11 @@ reference verifier. Minimum coverage for `0.1`:
 
 The negative and INDETERMINATE cases are the point — they are where an over-eager verifier
 silently grants authority it cannot justify.
+
+A chain vector's `grants` map is keyed by each grant's own `grant_id`, unless the vector's
+optional `presented_as` (`{grant's own grant_id: key}`) supplies a grant under another key. A
+vector with `since` tests a check first made in that release of this library; the replay against
+an older release (§12.1) lists it as skipped.
 
 ### 12.1 Post-quantum profile corpus
 

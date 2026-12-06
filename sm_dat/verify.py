@@ -690,6 +690,11 @@ def _check_attenuation(child: dict[str, Any], parent: dict[str, Any]) -> Verdict
     return Verdict(SATISFIED, "ok", cid)
 
 
+def _id_mismatch(looked_up: str, grant: dict[str, Any]) -> str:
+    return (f"the grant found under {_quoted(looked_up)} has grant_id {_quoted(grant['grant_id'])}; "
+            "a grant is only accepted under its own grant_id")
+
+
 def _walk_chain_entry(
     gid: str,
     grants: dict[str, dict[str, Any]],
@@ -708,6 +713,11 @@ def _walk_chain_entry(
     ``grant_id`` is the leaf's (``depth_exceeded``, a malformed leaf, an
     untrusted root grantor when the leaf *is* the root) belongs to the leaf
     node; the caller places it there.
+
+    The leaf and every ancestor must carry, as its own ``grant_id``, the id it
+    was looked up under (the ``authority_chain`` entry, or the child's
+    ``parent_grant_id``); otherwise ``VIOLATED(grant_id_mismatch)``. Revocation
+    is asked about that id, so it must name the grant actually used.
 
     Each ancestor is held to the checks a directly-presented grant gets that
     do not depend on the action's scope: structure, self-grant, signature,
@@ -729,6 +739,8 @@ def _walk_chain_entry(
     bad = _structure(grant)
     if bad is not None:
         return nodes, Verdict(VIOLATED, "malformed", gid, bad)
+    if grant["grant_id"] != gid:
+        return nodes, Verdict(VIOLATED, "grant_id_mismatch", gid, _id_mismatch(gid, grant))
     t = parse_rfc3339(issued_at)
     if t is None:
         return nodes, Verdict(VIOLATED, "malformed", gid,
@@ -756,6 +768,8 @@ def _walk_chain_entry(
         bad = _structure(parent)
         if bad is not None:
             return fail(VIOLATED, "malformed", f"ancestor grant: {bad}")
+        if parent["grant_id"] != parent_id:
+            return fail(VIOLATED, "grant_id_mismatch", f"ancestor grant: {_id_mismatch(parent_id, parent)}")
         if parent["grantor_did"] == parent["grantee_did"]:
             return fail(VIOLATED, "self_grant", "ancestor grant: grantor_did == grantee_did")
         rejected, report = _signatures(parent, pq)

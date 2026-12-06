@@ -431,6 +431,20 @@ CYC_Y = sub(A2, A, {"grant_id": X_ID}, grant_id=Y_ID)
 add("subdelegation_chain_cycle", kind="chain", receipt=chain_receipt(CYC_X),
     grants=[CYC_X, CYC_Y], expect=["VIOLATED", "chain_cycle"])
 
+# --- a grant is only used under its own grant_id (0.4.0) -------------------
+# The grants map is keyed by the id each grant is presented under. A vector may
+# set ``presented_as`` ({grant's own grant_id: key it is presented under}) to
+# present one under another key; ``since`` names the first release that checks
+# what the vector tests. Here the child names a parent id that no grant carries,
+# and the revoked PARENT_R is supplied under that id.
+ALIAS_ID = "dat:example:not-the-parents-id"
+CHILD_ALIAS = sub(A, A2, {"grant_id": ALIAS_ID})
+add("subdelegation_parent_presented_under_another_id", kind="chain", receipt=chain_receipt(CHILD_ALIAS),
+    grants=[PARENT_R, CHILD_ALIAS], presented_as={PARENT_R["grant_id"]: ALIAS_ID},
+    revocation={"entries": [{"grant_id": PARENT_R["grant_id"], "revoked_at": "2026-04-09T00:00:00Z"}],
+                "fetched_at": fresh, "max_age": 86400},
+    since="0.4.0", expect=["VIOLATED", "grant_id_mismatch"])
+
 
 def main():
     for f in OUT.glob("*.json"):
