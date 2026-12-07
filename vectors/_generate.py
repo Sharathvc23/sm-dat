@@ -416,7 +416,7 @@ add("subdelegation_predicate_carried_indeterminate_without_evaluator", kind="cha
     expect=["INDETERMINATE", "predicate_unsupported"])
 CHILD_EUR = sub(A, A2, PARENT, stateless={
     "amount_currency": "EUR", "amount_cents_per_action_max": 3000,
-    "counterparty_allowlist": ["domain:amctheatres.com"]})
+    "counterparty_allowlist": ["domain:amctheatres.com"], "jurisdictions": ["US-MA"]})
 add("subdelegation_currency_changed", kind="chain", receipt=chain_receipt(CHILD_EUR),
     grants=[PARENT, CHILD_EUR], expect=["VIOLATED", "attenuation_breach"])
 
