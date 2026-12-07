@@ -14,12 +14,13 @@ from __future__ import annotations
 import reprlib
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable, Collection
 
 from . import pq as _pq
+from ._time import parse_rfc3339 as _parse_rfc3339
 from .grant import grant_canonical_for, verify_grant_signature
-from .ledger import LedgerContext
+from .ledger import LedgerAmountError, LedgerContext, is_minor_units
 from .pq import PQ_NOT_CHECKED, PQ_NOT_EVALUATED, PQ_SIGNATURE_REASON, PQContext, PQKeyResolver
 
 if TYPE_CHECKING:
@@ -143,22 +144,15 @@ class ChainTrace:
 
 def parse_rfc3339(ts: Any) -> datetime | None:
     """Parse an RFC 3339 timestamp to an aware UTC datetime, or ``None`` when
-    the value is not a string, does not parse, or carries no UTC offset (a
-    naive timestamp would be read in the verifier's local zone — a verdict
-    that depends on where the verifier runs is not a verdict).
+    the value is not a string, is not RFC 3339 ``date-time`` syntax (ISO 8601
+    forms such as ``20260521T142301Z`` or a week date are not), or carries no
+    UTC offset (a naive timestamp would be read in the verifier's local zone —
+    a verdict that depends on where the verifier runs is not a verdict).
 
     Never raises: a malformed timestamp is a *verdict* (``VIOLATED(malformed)``),
     not an exception escaping the decision procedure (SPEC §5.1 step 1).
     """
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if d.tzinfo is None:
-        return None
-    return d.astimezone(timezone.utc)
+    return _parse_rfc3339(ts)
 
 
 def _structure(grant: Any) -> str | None:
@@ -514,24 +508,42 @@ def _verify_grant(
     if has_period_cap:
         if not isinstance(sf, dict) or not isinstance(amount, dict):
             return v("malformed", "scope.stateful and action.amount must be objects")
+        # An action that carries an amount carries it as a non-negative integer in
+        # the minor unit (SPEC §4.3). A float went uncounted by the ledger sum, and a
+        # negative amount offset later spend, so either one admitted unbounded spend.
+        if amount and not is_minor_units(amount.get("cents")):
+            return v("malformed", "action.amount.cents must be a non-negative integer (minor units)")
         if ledger_context is None:
             return ind("accounting_required", "per-period cap needs a ledger context")
         cur = sl.get("amount_currency") or amount.get("currency")
         if not isinstance(cur, str):
             return ind("accounting_required", "per-period amount cap requires a currency")
         cap, period, anchor = sf["amount_cents_per_period_max"], sf.get("period"), sf.get("period_anchor", "calendar")
-        this = amount.get("cents") or 0
-        # Each guard below turns what used to be an exception into a verdict; none
-        # rejects a value that used to be decided.
+        this = amount.get("cents", 0)
+        # This guard turns what used to be an exception into a verdict.
         if not _is_number(cap) or period not in _PERIODS:
             return v("malformed", "scope.stateful: amount_cents_per_period_max must be a number and "
                                   f"period one of {_PERIODS}")
-        if not _is_number(this):
-            return v("malformed", "action.amount.cents must be a number")
         try:
             prior = ledger_context.period_sum(
                 period=period, anchor=anchor, as_of=issued_at, as_of_receipt_id=receipt_id, currency=cur,
             )
+            if not receipt_id:
+                # Without the action's receipt_id the total order (issued_at,
+                # receipt_id) is undefined against a prior receipt at the same
+                # instant: "" sorts first and silently left such a peer out of the
+                # sum. If counting it as prior changes the sum, the order decides
+                # the verdict and the library cannot (SPEC §5.4 O3).
+                last = ledger_context.period_sum(
+                    period=period, anchor=anchor, as_of=issued_at, as_of_receipt_id="\U0010ffff", currency=cur,
+                )
+                if last != prior:
+                    return ind("accounting_required",
+                               "no receipt_id for the action, and a prior receipt shares its issued_at")
+        except LedgerAmountError as exc:
+            # A prior receipt whose amount cannot be counted leaves the window sum
+            # undefined: skipping it would undercount (SPEC §5.4 O2).
+            return ind("accounting_required", str(exc))
         except TypeError:
             if isinstance(receipt_id, str):
                 raise  # the verifier's own ledger is at fault, not the grant
@@ -569,15 +581,25 @@ def _scope_stateless(
     if not isinstance(sl, dict):
         return v("malformed", "scope.stateless must be an object")
     amount = action.get("amount") or {}
+    cur = sl.get("amount_currency")
+    if cur is not None and amount:
+        # All amount math is in the grant's one currency (SPEC §4.3). An amount in
+        # another currency is not bounded by a cap in this one: without this check
+        # a per-period cap summed only the grant currency and admitted any amount
+        # in another.
+        if not isinstance(amount, dict):
+            return v("malformed", "action.amount must be an object")
+        if amount.get("currency") != cur:
+            return v("amount_currency_mismatch", f"{_short(amount.get('currency'))} != {_short(cur)}")
     if "amount_cents_per_action_max" in sl:
         if not isinstance(amount, dict):
             return v("malformed", "action.amount must be an object")
-        cur = sl.get("amount_currency")
-        if cur is not None and amount.get("currency") != cur:
-            return v("amount_currency_mismatch", f"{_short(amount.get('currency'))} != {_short(cur)}")
         cents = amount.get("cents")
-        if not isinstance(cents, int):
+        if cents is None:
             return v("amount_cap_exceeded", "action carries no amount to bound")
+        if not is_minor_units(cents):
+            # A negative amount is not "under" a cap: it is not an amount (SPEC §4.3).
+            return v("malformed", "action.amount.cents must be a non-negative integer (minor units)")
         if cents > sl["amount_cents_per_action_max"]:
             return v("amount_cap_exceeded", f"{cents} > {sl['amount_cents_per_action_max']}")
     allow = sl.get("counterparty_allowlist")
@@ -656,17 +678,29 @@ def _check_attenuation(child: dict[str, Any], parent: dict[str, Any]) -> Verdict
         # changes it re-denominates (or un-denominates) the bound.
         if csl.get("amount_currency") != psl["amount_currency"]:
             return breach("amount_currency differs from parent")
+    # An absent or empty list places no restriction (SPEC §4.1), so under a parent
+    # that sets one the child MUST set a non-empty subset: the empty set is a
+    # subset of everything, and reading it as one let a child drop the list.
     if psl.get("counterparty_allowlist"):
-        if not set(csl.get("counterparty_allowlist") or []) <= set(psl["counterparty_allowlist"]):
+        callow = csl.get("counterparty_allowlist")
+        if not callow or not set(callow) <= set(psl["counterparty_allowlist"]):
             return breach("counterparty allowlist widens")
     if psl.get("jurisdictions"):
-        if not set(csl.get("jurisdictions") or []) <= set(psl["jurisdictions"]):
+        cjur = csl.get("jurisdictions")
+        if not cjur or not set(cjur) <= set(psl["jurisdictions"]):
             return breach("jurisdictions widen")
 
     csf, psf = cs.get("stateful") or {}, ps.get("stateful") or {}
     if "amount_cents_per_period_max" in psf:
         if csf.get("amount_cents_per_period_max", float("inf")) > psf["amount_cents_per_period_max"]:
             return breach("per-period cap widens")
+        # A cap is a bound over a window: the same number over a shorter window
+        # (a day under a month), or over a calendar window under a rolling one,
+        # admits more spending than the parent. 0.1 compares windows by identity.
+        if csf.get("period") != psf.get("period"):
+            return breach("per-period cap period differs from parent")
+        if csf.get("period_anchor", "calendar") != psf.get("period_anchor", "calendar"):
+            return breach("per-period cap period_anchor differs from parent")
 
     # A parent's predicate is a condition on every action under it; a child
     # that drops or rewrites it has escaped the condition. 0.1 has no predicate

@@ -29,10 +29,13 @@
           "amount_currency": "USD",
           "counterparty_allowlist": [
             "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA"
           ]
         }
       },
-      "signature": "ET6koKfe4fXefaVMa+D+bvq2nOQi0WGHbsPSZs7yv6+OEiWgXQf22JDrQA/WhYPl8wAS7hT2KlK9tElPUUkiCw==",
+      "signature": "v4PFPHj9TurXv36mTxzVNx4/ryCqsc3s7tkF9ksccNH2GcSRrTJDmzN2A326uVDKO2Oay44ombkWMtSZDgGIAg==",
       "version": "dat/0.1"
     },
     {
@@ -60,10 +63,13 @@
           "amount_currency": "USD",
           "counterparty_allowlist": [
             "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA"
           ]
         }
       },
-      "signature": "091XFo2Mxspp96um5TGbuCxE50XZEik3BGY3IE3wIHRDURpY0haETF0+oUzHfHJcm8cSXw4XhOWjCSakD6R1AQ==",
+      "signature": "9pWBNqXGd6dqJ6NOvnsJNkJw+j86dcvmnPr1FuDj7lFwZ48PSQPZKTVl0JJJdLQb9Jq0FB7kOvywIgyGmoUXAg==",
       "version": "dat/0.1"
     }
   ],

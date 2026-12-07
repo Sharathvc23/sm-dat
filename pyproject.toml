@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sm-dat"
-version = "0.4.1"
+version = "0.4.2"
 description = "Delegated Authority Token — the principal-signed grant defining what an AI agent is allowed to do. Companion to sm-arp (ARP)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "hypothesis>=6"]
 # Optional post-quantum (ML-DSA, FIPS 204) signatures on grants (SPEC §8.1). The
 # hybrid profile is implemented once, in sm-signing; without this extra the
 # library imports and behaves as before, reports a container as "not checked"

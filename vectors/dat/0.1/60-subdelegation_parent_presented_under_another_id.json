@@ -51,7 +51,7 @@
         "max_depth": 4,
         "parent_grant_id": "dat:example:not-the-parents-id"
       },
-      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:ae9dad29177477e9",
+      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:b77d7ac0e4b698c5",
       "grantee_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2",
       "grantor_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
       "human_summary": "Sub: <=$30, AMC only.",
@@ -70,10 +70,13 @@
           "amount_currency": "USD",
           "counterparty_allowlist": [
             "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA"
           ]
         }
       },
-      "signature": "0c3Ov9TBj/sIlyK3WtykGmBlEZhwTbRJyDKBr8x0s1EseVIu0r2lHkRh/zy8T4j64cLeOgJH6cZoR5gYJfM1Cg==",
+      "signature": "daywP5veg/63LkMQcZQnHPOO4r5UyLJ3TnL1BLa4Qx+fsBNYe6JSfZrQ/4ANQa3c9CnpszRZFeDyqNismfYnAQ==",
       "version": "dat/0.1"
     }
   ],
@@ -95,7 +98,7 @@
       "outcome": "completed"
     },
     "authority_chain": [
-      "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:ae9dad29177477e9"
+      "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:b77d7ac0e4b698c5"
     ],
     "issued_at": "2026-04-10T19:00:00Z",
     "issuer_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2"

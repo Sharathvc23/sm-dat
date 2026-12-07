@@ -132,7 +132,9 @@ def test_hostile_arguments_and_receipts_give_verdicts() -> None:
             assert v.status in ("SATISFIED", "VIOLATED", "INDETERMINATE")
         v = verify_grant(G, ACTION, WHEN, agent_did=A.did, receipt_id=value, ledger_context=peer,
                          revocation_checker=LIVE)
-        assert v.status in ("SATISFIED", "VIOLATED")
+        # No receipt_id at all leaves the order against the same-instant peer
+        # undefined (SPEC §5.4 O3): INDETERMINATE, not a guessed order.
+        assert v.status in (("INDETERMINATE",) if not value else ("SATISFIED", "VIOLATED"))
         for key in ("issuer_did", "issued_at", "authority_chain", "action", "receipt_id"):
             v = verify_authority_chain({**rc, key: value}, {G["grant_id"]: G}, revocation_checker=LIVE,
                                        ledger_contexts={G["grant_id"]: LEDGER})

@@ -8,12 +8,16 @@ None → INDETERMINATE upstream, never an implicit pass.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
+from ._time import require_rfc3339
 
-def _t(ts: str) -> datetime:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+def _t(ts: str, what: str = "timestamp") -> datetime:
+    """RFC 3339 with an offset, else ``ValueError``. A naive value used to be read
+    in the verifier's local time zone, so a revocation verdict depended on it."""
+    return require_rfc3339(ts, what)
 
 
 class StaticRevocationList:
@@ -25,11 +29,12 @@ class StaticRevocationList:
 
     def __init__(self, entries: list[dict[str, Any]], *, fetched_at: str, max_age_seconds: int = 86400):
         self.by_id = {e["grant_id"]: e for e in entries}
-        self.fetched_at = _t(fetched_at)
+        self.revoked_at = {gid: _t(e["revoked_at"], "revoked_at") for gid, e in self.by_id.items()}
+        self.fetched_at = _t(fetched_at, "fetched_at")
         self.max_age = max_age_seconds
 
     def __call__(self, grant_id: str, issued_at: str) -> bool | None:
-        as_of = _t(issued_at)
+        as_of = _t(issued_at, "issued_at")
         # Freshness is measured against the action's time, not wall-clock, so the
         # check is deterministic and replayable.
         if (as_of - self.fetched_at).total_seconds() > self.max_age:
@@ -37,4 +42,4 @@ class StaticRevocationList:
         entry = self.by_id.get(grant_id)
         if entry is None:
             return False  # known live
-        return _t(entry["revoked_at"]) <= as_of
+        return self.revoked_at[grant_id] <= as_of

@@ -186,7 +186,8 @@ CHILD_OK = sign_grant(A, build_grant(
     grantee_did=A2.did, action_categories=["purchase"], not_after="2026-06-30T23:59:59Z",
     not_before="2026-04-01T00:00:00Z", human_summary="Sub: <=$30, AMC only.",
     stateless={"amount_currency": "USD", "amount_cents_per_action_max": 3000,
-               "counterparty_allowlist": ["domain:amctheatres.com"]},
+               "counterparty_allowlist": ["domain:amctheatres.com"],
+               "jurisdictions": ["US-MA"]},
     parent_grant_id=PARENT["grant_id"]))
 rcpt_child = {"issuer_did": A2.did, "issued_at": PURCHASE,
               "authority_chain": [CHILD_OK["grant_id"]],
@@ -198,7 +199,8 @@ CHILD_WIDE = sign_grant(A, build_grant(
     grantee_did=A2.did, action_categories=["purchase"], not_after="2026-06-30T23:59:59Z",
     not_before="2026-04-01T00:00:00Z", human_summary="Sub but wider cap.",
     stateless={"amount_currency": "USD", "amount_cents_per_action_max": 9000,
-               "counterparty_allowlist": ["domain:amctheatres.com"]},
+               "counterparty_allowlist": ["domain:amctheatres.com"],
+               "jurisdictions": ["US-MA"]},
     parent_grant_id=PARENT["grant_id"]))
 rcpt_wide = {"issuer_did": A2.did, "issued_at": PURCHASE,
              "authority_chain": [CHILD_WIDE["grant_id"]],
@@ -223,7 +225,8 @@ CHILD_SPLICED = sign_grant(A3, build_grant(
     grantee_did=A2.did, action_categories=["purchase"], not_after="2026-06-30T23:59:59Z",
     not_before="2026-04-01T00:00:00Z", human_summary="Sub: <=$30, AMC only.",
     stateless={"amount_currency": "USD", "amount_cents_per_action_max": 3000,
-               "counterparty_allowlist": ["domain:amctheatres.com"]},
+               "counterparty_allowlist": ["domain:amctheatres.com"],
+               "jurisdictions": ["US-MA"]},
     parent_grant_id=PARENT["grant_id"]))
 rcpt_spliced = {"issuer_did": A2.did, "issued_at": PURCHASE,
                 "authority_chain": [CHILD_SPLICED["grant_id"]],
@@ -333,7 +336,8 @@ def sub(grantor, grantee, parent, **over):
               not_after="2026-06-30T23:59:59Z", not_before="2026-04-01T00:00:00Z",
               human_summary="Sub: <=$30, AMC only.",
               stateless={"amount_currency": "USD", "amount_cents_per_action_max": 3000,
-                         "counterparty_allowlist": ["domain:amctheatres.com"]},
+                         "counterparty_allowlist": ["domain:amctheatres.com"],
+               "jurisdictions": ["US-MA"]},
               parent_grant_id=parent["grant_id"])
     kw.update(over)
     return sign_grant(grantor, build_grant(**kw))
@@ -353,7 +357,7 @@ ROOT_D = base_grant(max_depth=1)
 CHILD_D = sub(A, A2, ROOT_D, max_depth=1)
 GRANDCHILD_D = sub(A2, A4, CHILD_D, max_depth=1, stateless={
     "amount_currency": "USD", "amount_cents_per_action_max": 2000,
-    "counterparty_allowlist": ["domain:amctheatres.com"]})
+    "counterparty_allowlist": ["domain:amctheatres.com"], "jurisdictions": ["US-MA"]})
 add("subdelegation_depth_exceeded_root_bound", kind="chain",
     receipt=chain_receipt(GRANDCHILD_D, issuer=A4, amount_cents=1500),
     grants=[ROOT_D, CHILD_D, GRANDCHILD_D], expect=["VIOLATED", "depth_exceeded"])
@@ -412,7 +416,7 @@ add("subdelegation_predicate_carried_indeterminate_without_evaluator", kind="cha
     expect=["INDETERMINATE", "predicate_unsupported"])
 CHILD_EUR = sub(A, A2, PARENT, stateless={
     "amount_currency": "EUR", "amount_cents_per_action_max": 3000,
-    "counterparty_allowlist": ["domain:amctheatres.com"]})
+    "counterparty_allowlist": ["domain:amctheatres.com"], "jurisdictions": ["US-MA"]})
 add("subdelegation_currency_changed", kind="chain", receipt=chain_receipt(CHILD_EUR),
     grants=[PARENT, CHILD_EUR], expect=["VIOLATED", "attenuation_breach"])
 
@@ -444,6 +448,45 @@ add("subdelegation_parent_presented_under_another_id", kind="chain", receipt=cha
     revocation={"entries": [{"grant_id": PARENT_R["grant_id"], "revoked_at": "2026-04-09T00:00:00Z"}],
                 "fetched_at": fresh, "max_age": 86400},
     since="0.4.0", expect=["VIOLATED", "grant_id_mismatch"])
+
+
+# --- attenuation: every dimension the parent restricts stays restricted (0.4.2) --
+# The empty set is a subset of everything, but an absent or empty list means "no
+# restriction" (SPEC §4.1): a child under a parent that sets one MUST set a
+# non-empty subset. Before 0.4.2 the child templates above dropped the parent's
+# jurisdictions and were accepted.
+CHILD_NO_JUR = sub(A, A2, PARENT, stateless={"amount_currency": "USD", "amount_cents_per_action_max": 3000,
+                                              "counterparty_allowlist": ["domain:amctheatres.com"]})
+add("subdelegation_jurisdictions_dropped", kind="chain", receipt=chain_receipt(CHILD_NO_JUR, jurisdiction="US-TX"),
+    grants=[PARENT, CHILD_NO_JUR], since="0.4.2", expect=["VIOLATED", "attenuation_breach"])
+CHILD_NO_CP = sub(A, A2, PARENT, stateless={"amount_currency": "USD", "amount_cents_per_action_max": 3000,
+                                             "jurisdictions": ["US-MA"]})
+add("subdelegation_counterparty_allowlist_dropped", kind="chain",
+    receipt=chain_receipt(CHILD_NO_CP, counterparty_label="domain:scalpers.example"),
+    grants=[PARENT, CHILD_NO_CP], since="0.4.2", expect=["VIOLATED", "attenuation_breach"])
+# A per-period cap is a bound over a window: the same number over a shorter
+# window, or over a calendar window under a rolling one, admits more.
+PARENT_MONTH = base_grant(stateful={"amount_cents_per_period_max": 5000, "period": "month",
+                                    "period_anchor": "rolling"})
+CHILD_DAY = sub(A, A2, PARENT_MONTH, stateful={"amount_cents_per_period_max": 5000, "period": "day",
+                                               "period_anchor": "rolling"})
+add("subdelegation_period_shortened", kind="chain", receipt=chain_receipt(CHILD_DAY),
+    grants=[PARENT_MONTH, CHILD_DAY], since="0.4.2", expect=["VIOLATED", "attenuation_breach"])
+CHILD_CAL = sub(A, A2, PARENT_MONTH, stateful={"amount_cents_per_period_max": 5000, "period": "month",
+                                               "period_anchor": "calendar"})
+add("subdelegation_period_anchor_changed", kind="chain", receipt=chain_receipt(CHILD_CAL),
+    grants=[PARENT_MONTH, CHILD_CAL], since="0.4.2", expect=["VIOLATED", "attenuation_breach"])
+# All amount math is in the grant's one currency (SPEC §4.3). A per-period cap in
+# USD with no per-action cap used to sum only USD and admit any amount in EUR.
+G_PERIOD_ONLY = base_grant(stateless={"amount_currency": "USD", "counterparty_allowlist": ["domain:amctheatres.com"],
+                                      "jurisdictions": ["US-MA", "US-NY"]},
+                           stateful={"amount_cents_per_period_max": 5000, "period": "month"})
+eur_prior = [{"issued_at": "2026-04-02T10:00:00Z", "authority_chain": [G_PERIOD_ONLY["grant_id"]],
+              "action": {"amount": {"cents": 5000, "currency": "EUR"}}}]
+add("period_cap_amount_in_other_currency", kind="grant", grant=G_PERIOD_ONLY,
+    action=act(amount_cents=5000, currency="EUR", jurisdiction="US-MA"),
+    issued_at=PURCHASE, agent_did=A.did, ledger=eur_prior, since="0.4.2",
+    expect=["VIOLATED", "amount_currency_mismatch"])
 
 
 def main():

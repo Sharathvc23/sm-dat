@@ -9,31 +9,18 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from datetime import datetime, timezone
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from sm_arp import Identity, canonical_bytes, now_iso, pubkey_from_did
 
 from . import pq as _pq
+from ._time import parse_rfc3339 as _parse_rfc3339
 
 if TYPE_CHECKING:
     from sm_signing import Signer
 
 DAT_VERSION = "dat/0.1"
-
-
-def _parse_rfc3339(ts: Any) -> datetime | None:
-    """Aware UTC datetime, or None when ``ts`` is not an RFC 3339 string with
-    an offset. Mirrors ``sm_dat.verify.parse_rfc3339`` (which cannot be
-    imported here without a cycle); the verifier is the normative copy."""
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return None if d.tzinfo is None else d.astimezone(timezone.utc)
 
 
 def build_grant(
@@ -210,6 +197,42 @@ def pq_signing_input(grant: dict[str, Any]) -> bytes:
     return _pq.signing_input(container, grant_canonical_for(grant))
 
 
+#: The y-coordinates (bit 255, the sign of x, cleared) of the eight edwards25519
+#: points of order 1, 2, 4 or 8, with the non-canonical encodings ``p`` and
+#: ``p + 1``: with either sign bit, the 14 encodings of a small-order point. No
+#: private key exists for such a point, and one constant signature verifies every
+#: message under it.
+_SMALL_ORDER_Y = frozenset(
+    bytes.fromhex(encoded)
+    for encoded in (
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    )
+)
+
+
+def ed25519_key_problem(public_key: bytes) -> str | None:
+    """Why ``public_key`` is refused as a grantor's Ed25519 key, or ``None``.
+
+    Refused: anything but 32 bytes, a small-order point (it identifies nobody),
+    and a y-coordinate that is not below 2^255 - 19 (RFC 8032 §5.1.3 makes its
+    decoding fail; libraries that reduce it instead would disagree with ones that
+    do not).
+    """
+    if len(public_key) != 32:
+        return f"an Ed25519 public key is 32 bytes, got {len(public_key)}"
+    if bytes(public_key[:31]) + bytes([public_key[31] & 0x7F]) in _SMALL_ORDER_Y:
+        return "Ed25519 public key is a small-order point; it identifies nobody"
+    if int.from_bytes(public_key, "little") & ((1 << 255) - 1) >= 2**255 - 19:
+        return "Ed25519 public key is not canonically encoded (y >= p)"
+    return None
+
+
 #: The longest ``signature`` text decoded. An Ed25519 signature is 88 characters
 #: of base64; anything far longer is refused before it is decoded.
 MAX_SIGNATURE_CHARS = 128
@@ -223,7 +246,10 @@ def verify_grant_signature(grant: dict[str, Any]) -> bool:
     Ed25519 only: this ignores any post-quantum container (it is the
     ``pq_policy="classical"`` check). :func:`sm_dat.check_grant_signatures` and
     the verify functions apply a post-quantum policy as well. ``grantor_did`` and
-    ``signature`` are length-checked before they are decoded. Never raises."""
+    ``signature`` are length-checked before they are decoded. A grantor key that
+    :func:`ed25519_key_problem` refuses (a small-order point, a non-canonical
+    encoding) never verifies, and ``signature`` must be canonical base64. Never
+    raises."""
     try:
         did, sig_text = grant["grantor_did"], grant["signature"]
         if not isinstance(did, str) or len(did) > _pq.MAX_GRANTOR_DID_CHARS:
@@ -231,7 +257,11 @@ def verify_grant_signature(grant: dict[str, Any]) -> bool:
         if not isinstance(sig_text, str) or len(sig_text) > MAX_SIGNATURE_CHARS:
             return False
         pub = pubkey_from_did(did)
-        sig = base64.b64decode(sig_text)
+        if ed25519_key_problem(pub.public_bytes_raw()) is not None:
+            return False
+        # validate=True: one spelling per signature (no characters outside the
+        # alphabet skipped, no missing padding accepted).
+        sig = base64.b64decode(sig_text, validate=True)
         pub.verify(sig, canonical_bytes(grant, include_signature=False))
         return True
     except Exception:  # noqa: BLE001 — any failure is a non-verifying signature
