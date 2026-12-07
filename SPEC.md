@@ -175,7 +175,9 @@ network. The normative `0.1` vocabulary:
 | `jurisdictions` | The action's jurisdiction MUST be in this set (ISO 3166-2 codes). Absent ⇒ no jurisdiction restriction. |
 
 All stateless constraints present MUST hold (AND). A constrained field that the action does not
-carry is a `VIOLATED` — fail closed, never assume.
+carry is a `VIOLATED` — fail closed, never assume. When the grant sets `amount_currency`, an action
+that carries an amount in any other currency is `VIOLATED(amount_currency_mismatch)`, whether or
+not the grant has a per-action cap (§4.3): a cap in one currency does not bound an amount in another.
 
 ### 4.2 Stateful constraints (require a ledger context)
 
@@ -186,7 +188,7 @@ window.
 | Constraint | Semantics |
 |-----------|-----------|
 | `amount_cents_per_period_max` + `period` (`day`\|`week`\|`month`) | Σ(prior satisfied actions citing this grant in the window) + this action MUST be ≤ cap. |
-| `period_anchor` (`calendar`\|`rolling`) | `calendar`: window is the containing calendar day/week/month. `rolling`: window is `[issued_at − period, issued_at]`. |
+| `period_anchor` (`calendar`\|`rolling`) | `calendar`: window is the containing calendar day/week/month in UTC (a week starts on Monday 00:00Z, a month on the 1st). `rolling`: window is `[issued_at − period, issued_at]` with a day of 24 h, a week of 7 days and a month of 30 days. Both bounds are inclusive. |
 
 **Critical rule:** if a DAT carries any stateful constraint and the verifier is **not** given a
 ledger context, verification MUST return `INDETERMINATE(accounting_required)`. It MUST NOT
@@ -200,13 +202,17 @@ lexicographically (the same tiebreak `sm-parc` uses for Merkle-leaf ordering). A
 counts toward the window for action `X` iff `R` falls in the period window **and**
 `(R.issued_at, R.receipt_id) < (X.issued_at, X.receipt_id)`. Without the tiebreak, two receipts
 sharing an `issued_at` (real under high-frequency agents) would each see the other as not-prior
-and both admit, busting the cap. The sum of amounts is itself commutative — the order matters
+and both admit, busting the cap. When `verify_grant` is not given the action's `receipt_id` and a
+prior receipt shares its `issued_at`, the order is undefined and, if it would change the sum, the
+verdict is `INDETERMINATE(accounting_required)` (obligation O3, §5.4). The sum of amounts is itself commutative — the order matters
 only for this boundary membership, which is exactly where it must be pinned.
 
 ### 4.3 Currency
 
 All amount math is integer cents in a single currency per grant (`amount_currency`). Cross-
-currency grants are out of scope for `0.1`; issue separate grants per currency.
+currency grants are out of scope for `0.1`; issue separate grants per currency. A grant with a cap
+and no `amount_currency` bounds each currency separately (the window sum is taken in the action's
+currency); set `amount_currency` to bound the total.
 
 ### 4.4 Optional predicate (advanced, capability-gated)
 
@@ -262,7 +268,9 @@ Checks run in order; the first non-SATISFIED result short-circuits and is return
 
 1. **Structure** — all required fields present and well-typed, else `VIOLATED(malformed)`.
    "Well-typed" includes every timestamp: the grant's `issued_at`, `not_before`, `not_after` and
-   the action's `issued_at` MUST be RFC 3339 **with a UTC offset** (a naive timestamp would be
+   the action's `issued_at` MUST be RFC 3339 `date-time` syntax (§5.6: `T`, seconds, optional
+   fraction, `Z` or `±hh:mm`; ISO 8601 forms such as `20260410T190000Z` or week dates are not RFC
+   3339) **with a UTC offset** (a naive timestamp would be
    read in the verifier's local zone, making the verdict depend on where it runs). A timestamp
    that does not parse is `VIOLATED(malformed)` with the field named in `detail` — a verdict,
    never an exception escaping the decision procedure. The same holds for a value of the wrong
@@ -398,9 +406,9 @@ is named in `detail`).
 | `scope.action_categories` | `⊆` | |
 | `stateless.amount_cents_per_action_max` | `≤` | child omitting a cap the parent has is a widening |
 | `stateless.amount_currency` | `=` (when the parent sets one) | a cap is denominated; dropping or changing the currency re-denominates the bound |
-| `stateless.counterparty_allowlist` | `⊆` (when the parent sets one) | child omitting it is a widening |
-| `stateless.jurisdictions` | `⊆` (when the parent sets one) | child omitting it is a widening |
-| `stateful.amount_cents_per_period_max` | `≤` | |
+| `stateless.counterparty_allowlist` | non-empty `⊆` (when the parent sets one) | child omitting it, or setting it empty, is a widening (empty means unrestricted, §4.1) |
+| `stateless.jurisdictions` | non-empty `⊆` (when the parent sets one) | child omitting it, or setting it empty, is a widening |
+| `stateful.amount_cents_per_period_max` | `≤`, with the same `period` and `period_anchor` (absent anchor ⇒ `calendar`) | a cap is a bound over a window: the same number over a shorter window, or a calendar window under a rolling one, admits more. 0.1 compares windows by identity |
 | `scope.predicate` | identical string (when the parent sets one) | 0.1 has no predicate algebra to decide "narrower"; a child MUST carry its parent's predicate verbatim |
 | `not_before` | `≥` | a child may not start before its parent |
 | `not_after` | `≤` | a child may not outlive its parent |
@@ -492,6 +500,11 @@ Identical to ARP, by reuse of `sm_arp`:
 3. Ed25519-sign the canonical bytes with the **grantor's** key.
 4. `signature` is the standard base64 encoding (RFC 4648 §4, padded) of the 64-byte Ed25519
    signature; the verifier re-derives the grantor key from `grantor_did` (`did:key`) and checks it.
+   A grantor key that encodes a small-order point (one of the 14 encodings of the eight points of
+   order 1, 2, 4 or 8) or whose y-coordinate is not below 2^255 − 19 (RFC 8032 §5.1.3) MUST be
+   refused: it identifies nobody, and one constant signature verifies every message under a
+   small-order key. The signature MUST be canonical base64 (no characters outside the alphabet, padding
+   present).
    (Earlier revisions of this section said "multibase"; the reference implementation and every
    vector have always used base64.)
 

@@ -4,7 +4,55 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.4.1] — unreleased
+## [0.4.2] — unreleased
+
+### Fixed
+- **Attenuation: a child could drop a list its parent sets.** `check_attenuation` read an
+  absent or empty `counterparty_allowlist` / `jurisdictions` on the child as the empty set,
+  a subset of anything, while the verifier reads it as "no restriction". A child under a
+  parent limited to `["US-CA"]` that set no jurisdictions authorized actions anywhere. Under
+  a parent that sets one, the child must now set a non-empty subset (SPEC §6.1).
+- **Attenuation: per-period caps must use the parent's window.** A child cap of 100 per day
+  under a parent cap of 100 per month passed (`≤` on the number only), as did a calendar
+  window under a rolling one. The child's `period` and `period_anchor` must now equal the
+  parent's.
+- **One currency per grant.** With `amount_currency` set and no per-action cap, an action
+  in another currency was not checked, and the per-period sum counted only the grant
+  currency: any amount in another currency passed the cap. Such an action is now
+  `VIOLATED(amount_currency_mismatch)` (SPEC §4.1, §4.3).
+- **Same-instant order without a `receipt_id`.** `verify_grant` without the action's
+  `receipt_id` sorted it before every prior receipt at the same `issued_at` and left them
+  out of the window sum. If counting them changes the sum, the verdict is now
+  `INDETERMINATE(accounting_required)` (SPEC §5.4 O3).
+- **RFC 3339 syntax.** `parse_rfc3339` (and `build_grant`) accepted ISO 8601 forms that are
+  not RFC 3339 (`20260410T190000Z`, a space for `T`, no seconds, week dates, `+05`, comma
+  fractions). They are now malformed.
+- **Verifier data no longer depends on the local time zone.** `StaticRevocationList` and
+  `LedgerContext` read a timestamp without an offset in the verifier's local zone, so a
+  revocation verdict could change with `TZ`. Such a value (or any non-RFC 3339 one) now
+  raises `ValueError`; a revocation list parses all its timestamps when it is built.
+- **Grantor keys that identify nobody.** A grant "signed" with the constant signature
+  `R = identity, S = 0` under a small-order grantor `did:key` verified for any content. Such
+  keys, and non-canonical ones (y ≥ p), are refused (`sm_dat.grant.ed25519_key_problem`);
+  the signature must be canonical base64.
+
+### Vectors
+- **Corrected.** The sub-delegation child templates in `vectors/_generate.py` dropped the
+  parent's `jurisdictions`, which is the widening fixed above, so vectors 25-28 and 43-60
+  were wrong as stated ("valid narrowing"). Their children now carry `jurisdictions:
+  ["US-MA"]`; every expected verdict is unchanged. Vector 44's grandchild likewise.
+- **Added** (`since: 0.4.2`): 61 jurisdictions dropped, 62 counterparty allowlist dropped,
+  63 period shortened, 64 period anchor changed, 65 period cap with an amount in another
+  currency.
+
+### Tests
+- Property test (Hypothesis) of the attenuation invariant over every scope dimension, for
+  two- and three-level chains: whenever a receipt is SATISFIED through a child, its parent
+  and root, presented directly for the same action and ledger history, are SATISFIED.
+  `hypothesis` joins the `dev` extra. Boundary tests for windows, caps, depth, the total
+  order, revocation edges and the time-zone independence above.
+
+## [0.4.1] — 2026-12-07
 
 ### Changed
 - **Trust on first use needs an issuer-aware resolver** (a tightening of an opt-in
