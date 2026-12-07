@@ -97,7 +97,14 @@ class Verdict:
 
     @property
     def pq_verified(self) -> bool | None:
-        """``True`` verified, ``False`` failed, ``None`` not checked."""
+        """``True`` verified under a key the verifier vouches for
+        (``pq_key_source`` ``resolver`` or ``pinned``), ``False`` failed, ``None``
+        otherwise: not checked, or verified only under the grant's own ``pub``
+        (``pq_key_source == "inline"``), which anyone who can forge the Ed25519
+        signature can produce. ``pq_status`` still says ``verified`` for the
+        latter; this property is the one to read for "did a trusted key sign"."""
+        if self.pq_status == _pq.PQ_VERIFIED and self.pq_key_source == _pq.PQ_KEY_INLINE:
+            return None
         if self.pq_status == _pq.PQ_VERIFIED:
             return True
         if self.pq_status == _pq.PQ_FAILED:

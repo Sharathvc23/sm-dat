@@ -606,7 +606,37 @@ The policy is the verifier's choice, never the grant's; an unknown policy name i
 An opt-in, `pq_trust_inline_pub`, makes an inline key count as trusted: it satisfies
 `pq-required`, is `verified` under `auto` with a resolver, and may be pinned (§8.1.6). It is trust
 on first use: it shows that *some* ML-DSA key signed the grant, not that the key is the
-grantor's. It is off by default and the key source is still reported as `inline`.
+grantor's. It is off by default and the key source is still reported as `inline`. A
+`Verdict`'s `pq_verified` is `True` only for a key the verifier vouches for (key source
+`resolver` or `pinned`); for an inline-only key it is `None`, while `pq_status` still says
+`verified`.
+
+Trust on first use applies only to a grantor the verifier has no key for and no pin. With a
+resolver, that question can be answered only by the resolver, and a resolver that answers `None`
+for an enrolled grantor's unknown `kid` cannot be told apart from one that has never heard of the
+grantor; the opt-in would then let the grant's own `pub` stand in for the enrolled key (accepted,
+counted under `pq-required`, and pinned with `pq_pin_new`). So `pq_trust_inline_pub=True`
+together with a resolver is honoured **only when the resolver is marked issuer-aware**: its
+attribute `__sm_pq_issuer_aware__` is `True`. `pq_issuer_key_resolver(trusted)` builds such a
+resolver from `{grantor_did: [multibase ML-DSA public key, ...]}`: for a listed grantor and a
+`kid` it does not hold it answers with one of that grantor's keys (so the entry fails with
+`kid-mismatch`), never `None`. A caller may set the attribute on a resolver of their own that
+follows the same rule. Any other resolver combined with the opt-in raises `ValueError` when the
+verification (or `make_dat_verifier`) is called. The opt-in with **no** resolver is pure trust on
+first use and is unchanged; pins still guard repeat use.
+
+The marker is a promise about behaviour, kept as a plain attribute. `functools.partial`, a
+lambda and a bound method that wrap a marked resolver do not carry it, so the opt-in together
+with one of them raises `ValueError` (mark the wrapper yourself if it keeps the rule).
+`functools.wraps` (`update_wrapper`) and `functools.lru_cache` copy it, so such a wrapper must
+keep the rule: it must never swallow an exception the resolver raises, and never return `None`
+for a grantor the resolver holds keys for. For a `kid` that is none of an enrolled grantor's keys,
+`pq_issuer_key_resolver` answers with one of that grantor's keys, so the entry fails with
+`kid-mismatch`: the grant is `VIOLATED(pq_signature)` under `auto` as under `pq-required`, and
+nothing is pinned. (A resolver that raises for such a `kid` instead gets `not-checked` under
+`auto`; both are safe, and this one is the stricter.) A `PQContext` built directly gets the
+checks `PQContext.of` makes, and the low-level `check` repeats the issuer-aware check; for that
+check any truthy `pq_trust_inline_pub` counts as trust.
 
 A rejection is `VIOLATED(pq_signature)`. Every verdict reports, separately from its status:
 `classical_ok` (Ed25519 verified / did not / not reached), `pq_present`, `pq_status`
@@ -831,7 +861,7 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 | `check_attenuation(child, parent)` | §6.1: a child grant may only narrow — every scope dimension, both window ends, currency, predicate and `max_depth`. |
 | `StaticRevocationList(entries, *, fetched_at, max_age_seconds=86400)` | A revocation checker over a fetched list: revoked / known-live / **stale ⇒ None (INDETERMINATE)**. |
 | `build_initial_bind(...)` | §3.3: the principal↔agent binding grant — authorizes nothing by itself. |
-| `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool — plus the signature report of §8.1.4 (`classical_ok`, `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`, `pq_grants`, and the `pq_verified` property: `True` / `False` / `None` for not checked). The report fields do not take part in equality. |
+| `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool — plus the signature report of §8.1.4 (`classical_ok`, `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`, `pq_grants`, and the `pq_verified` property: `True` verified under a key the verifier vouches for, `False` failed, `None` not checked or verified only under an inline key). The report fields do not take part in equality. |
 
 Every verify entry point above (`verify_grant`, `verify_authority_chain`,
 `verify_authority_chain_trace`, `make_dat_verifier`, `check_grant_signatures`) takes the same
@@ -839,7 +869,9 @@ post-quantum keyword arguments: `pq_policy` (`"classical"`, `"auto"` default, `"
 `pq_key_resolver(grantor_did, alg, kid) -> bytes | None`, `pq_binding_store` (an object with
 `get(subject)` and `pin(subject, alg, kid, *, pub=None)`, e.g. the in-memory store of the hybrid
 profile), `pq_trust_inline_pub` and, except on `make_dat_verifier` (which never pins, §8.1.6),
-`pq_pin_new`.
+`pq_pin_new`. `pq_trust_inline_pub=True` with a resolver needs one marked issuer-aware
+(§8.1.4): `pq_issuer_key_resolver(trusted)` builds one, and `PQ_ISSUER_AWARE_MARKER` names the
+attribute (`__sm_pq_issuer_aware__`). `is_issuer_aware(resolver)` tells whether a resolver carries it.
 
 *Not in 0.1:* a `GrantStore` (persistent grant/revocation-list store for grantors) is
 roadmap — grants and revocation lists are plain dicts/lists you persist yourself today.

@@ -23,9 +23,11 @@ from pq_support import PQ_VECTORS, A, load
 
 import sm_dat.pq as pq_module
 from sm_dat import (
+    PQ_ISSUER_AWARE_MARKER,
     PQUnavailableError,
     check_grant_signatures,
     pq_available,
+    pq_issuer_key_resolver,
     pq_signing_input,
     sign_grant,
     verify_authority_chain,
@@ -123,3 +125,21 @@ def test_check_grant_signatures_without_the_extra() -> None:
     assert (v.status, v.pq_status, v.pq_reason) == ("SATISFIED", "not-checked", "backend-unavailable")
     assert check_grant_signatures(load(HYBRID)["grant"], pq_policy="pq-required").reason == "pq_signature"
     assert A.did == load(HYBRID)["grant"]["grantee_did"]
+
+
+def test_without_the_extra_trust_on_first_use_still_needs_an_issuer_aware_resolver() -> None:
+    def bare(grantor: str, alg: str, kid: str) -> bytes | None:
+        return None
+
+    with pytest.raises(ValueError, match="pq_issuer_key_resolver"):
+        run(HYBRID, pq_key_resolver=bare, pq_trust_inline_pub=True)
+    setattr(bare, PQ_ISSUER_AWARE_MARKER, True)
+    v = run(HYBRID, pq_key_resolver=bare, pq_trust_inline_pub=True)
+    assert (v.status, v.pq_status, v.pq_reason) == ("SATISFIED", "not-checked", "backend-unavailable")
+
+
+def test_without_the_extra_the_issuer_aware_resolver_cannot_be_built() -> None:
+    if os.environ.get("SM_DAT_EXPECT_NO_PQ") != "1":
+        pytest.skip("only asserted in the job that runs without the extra")
+    with pytest.raises(PQUnavailableError):
+        pq_issuer_key_resolver({A.did: []})

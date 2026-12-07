@@ -4,7 +4,47 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.4.0] — unreleased
+## [0.4.1] — unreleased
+
+### Changed
+- **Trust on first use needs an issuer-aware resolver** (a tightening of an opt-in
+  path, SPEC §8.1.4). `pq_trust_inline_pub=True` together with a `pq_key_resolver`
+  now raises `ValueError` unless the resolver carries `__sm_pq_issuer_aware__ = True`
+  (`PQ_ISSUER_AWARE_MARKER`). A resolver that returned `None` for an enrolled
+  grantor's unknown `kid` let a grant's own `pub` stand in for the enrolled key:
+  accepted, counted under `pq-required`, and pinned with `pq_pin_new`. The opt-in
+  with no resolver is unchanged, and so is every verdict on the default path.
+- `Verdict.pq_verified` is `None`, not `True`, for a signature that verified only
+  under the grant's own `pub` (`pq_key_source == "inline"`). `pq_status` still says
+  `verified`; `pq_verified` now answers "did a key the verifier vouches for sign".
+
+### Added
+- `pq_issuer_key_resolver(trusted)`: a resolver over `{grantor_did: [multibase
+  ML-DSA public key, ...]}`, marked issuer-aware. For a listed grantor and an
+  unknown `kid` it answers with one of that grantor's keys, so the entry fails
+  (`kid-mismatch`); it never answers for one grantor with another's key.
+- `is_issuer_aware(resolver)`, exported from `sm_dat`: whether a resolver carries the
+  marker.
+
+### Fixed
+- **A `PQContext` built directly is checked.** Before, constructing it by hand skipped
+  every check `PQContext.of` makes, so `sm_dat.pq.check` with an unmarked resolver and
+  `trust_inline_pub=True` accepted an attacker's in-grant key. Construction now raises
+  for an unknown policy, a non-bool switch, the switch under `classical`, a resolver
+  that is not callable, a store or stage without `get` and `pin`, and trust on first
+  use with an unmarked resolver; `check` repeats the last check. For that check any
+  truthy switch counts as trust, and it runs before the bool check, so a truthy
+  non-bool `pq_trust_inline_pub` with an unmarked resolver now raises `ValueError` (it
+  raised `TypeError`).
+- README and SPEC: `functools.partial`, lambdas and bound methods drop the marker (the
+  call then raises); `functools.wraps` and `lru_cache` copy it, so such a wrapper must
+  keep the contract. They also state what the helper does for an unknown `kid` of an
+  enrolled grantor (`kid-mismatch`, rejected under `auto` too).
+
+Stored vectors are byte-identical, and no vector configuration changed (none
+combines a resolver with `pq_trust_inline_pub`).
+
+## [0.4.0] — 2026-12-06
 
 Optional post-quantum signatures on grants (SPEC §8.1). Nothing changes for a
 caller that does not use them: the default output of `sign_grant` is

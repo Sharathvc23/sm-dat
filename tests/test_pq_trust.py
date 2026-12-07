@@ -55,6 +55,7 @@ from sm_dat import (
     StaticRevocationList,
     check_grant_signatures,
     make_dat_verifier,
+    pq_issuer_key_resolver,
     sign_grant,
     verify_authority_chain,
     verify_authority_chain_trace,
@@ -132,9 +133,16 @@ def test_an_unknown_key_is_not_an_inline_key_once_a_resolver_is_supplied() -> No
     # A resolver that knows nothing of the grantor at all is the same.
     v = verify(hybrid(P, KEYS["X"]), "auto", pq_key_resolver=resolver_for((Q, KEYS["Q"])))
     assert (v.status, v.pq_status, v.pq_reason, v.pq_verified) == ("SATISFIED", "not-checked", "key-untrusted", None)
-    # The explicit opt-in counts the inline key again, and still says where it came from.
-    v = verify(crossed, "auto", pq_key_resolver=exact, pq_trust_inline_pub=True)
-    assert (v.status, v.pq_status, v.pq_key_source, v.pq_verified) == ("SATISFIED", "verified", "inline", True)
+    # The explicit opt-in is refused with a resolver that is not marked issuer-aware
+    # (SPEC §8.1.6): its None cannot say whether the grantor is enrolled.
+    with pytest.raises(ValueError, match="pq_issuer_key_resolver"):
+        verify(crossed, "auto", pq_key_resolver=exact, pq_trust_inline_pub=True)
+    # With an issuer-aware resolver that does not list Q, the opt-in counts the
+    # inline key (trust on first use), says where it came from, and never calls it
+    # verified by a trusted key.
+    only_p = pq_issuer_key_resolver({P.did: [pub_of(KEYS["P"])]})
+    v = verify(crossed, "auto", pq_key_resolver=only_p, pq_trust_inline_pub=True)
+    assert (v.status, v.pq_status, v.pq_key_source, v.pq_verified) == ("SATISFIED", "verified", "inline", None)
     # Without any resolver an inline key still verifies under auto, reported as inline.
     v = verify(crossed, "auto")
     assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "inline")
@@ -326,10 +334,23 @@ def test_a_forged_grant_with_the_attackers_pub_never_pins_its_key(resolver_kind:
         v = verify(genuine, "pq-required", pq_binding_store=s, **kw)
         assert (v.status, v.pq_status, v.pq_key_source) == ("SATISFIED", "verified", "resolver")
 
-    # 4. With the explicit opt-in the forgery's key IS pinned: that is what trust
-    # on first use means, and why it is off by default.
+    # 4. With the explicit opt-in and no resolver, or an issuer-aware resolver that
+    # does not list P, the forgery's key IS pinned: that is what trust on first use
+    # means, and why it is off by default. A resolver that is not marked
+    # issuer-aware is refused outright with the opt-in; the marked one that lists
+    # P rejects the forgery and pins nothing.
     s4 = store()
-    assert verify(forged, "auto", pq_binding_store=s4, pq_pin_new=True, pq_trust_inline_pub=True, **kw).ok
+    tofu: dict[str, Any] = {"pq_binding_store": s4, "pq_pin_new": True, "pq_trust_inline_pub": True}
+    if resolver is not None:
+        with pytest.raises(ValueError, match="__sm_pq_issuer_aware__"):
+            verify(forged, "auto", pq_key_resolver=resolver, **tofu)
+        listed, key = {"exact": (P, KEYS["P"]), "unknown-grantor": (Q, KEYS["Q"])}[resolver_kind]
+        tofu["pq_key_resolver"] = pq_issuer_key_resolver({listed.did: [pub_of(key)]})
+    v = verify(forged, "auto", **tofu)
+    if resolver_kind == "exact":
+        assert (v.status, v.pq_reason) == ("VIOLATED", "kid-mismatch") and s4.get(P.did) is None
+        return
+    assert v.ok and v.pq_verified is None
     assert s4.get(P.did) is not None and s4.get(P.did).kid == kid_of(KEYS["X"])  # type: ignore[union-attr]
 
 

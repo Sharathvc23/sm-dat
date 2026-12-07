@@ -47,7 +47,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
@@ -112,7 +112,27 @@ PQ_SIGNATURE_REASON = "pq_signature"
 #: (``kid-mismatch``) and the grant is rejected under ``auto`` too. If it raises,
 #: or returns anything but key bytes or ``None``, the grant is rejected
 #: (``resolver-error``).
+#:
+#: ``pq_trust_inline_pub=True`` together with a resolver needs a resolver marked
+#: issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`): one built by
+#: :func:`pq_issuer_key_resolver`, or one the caller has marked after making sure
+#: it never returns ``None`` for a grantor it holds keys for. A resolver that
+#: answers ``None`` for an enrolled grantor's unknown ``kid`` cannot be told apart
+#: from one that has never heard of the grantor, and trust on first use would
+#: then let the grant's own ``pub`` stand in for the enrolled key.
 PQKeyResolver = Callable[[str, str, str], bytes | None]
+
+#: The attribute that marks a key resolver as issuer-aware. Set to ``True`` by
+#: :func:`pq_issuer_key_resolver` on what it returns; a caller may set it on a
+#: resolver of their own that follows the same rule. Trust on first use
+#: (``pq_trust_inline_pub=True``) together with a resolver is refused unless the
+#: resolver carries it.
+PQ_ISSUER_AWARE_MARKER = "__sm_pq_issuer_aware__"
+
+#: Bounds on the map given to :func:`pq_issuer_key_resolver`.
+MAX_TRUSTED_GRANTORS = 10_000
+MAX_KEYS_PER_GRANTOR = 16
+MAX_PUB_CHARS = 8_192
 
 _INSTALL_HINT = "install the 'pq' extra: pip install 'sm-dat[pq]'"
 
@@ -238,6 +258,77 @@ def canonical_grantor(subject: object) -> bool:
     except Exception:  # noqa: BLE001 - any failure means "not a key"
         return False
     return True
+
+
+def is_issuer_aware(resolver: object) -> bool:
+    """Whether ``resolver`` carries :data:`PQ_ISSUER_AWARE_MARKER` set to ``True``."""
+    return getattr(resolver, PQ_ISSUER_AWARE_MARKER, False) is True
+
+
+def pq_issuer_key_resolver(trusted: Mapping[str, Iterable[str]]) -> PQKeyResolver:
+    """A :data:`PQKeyResolver` over ``trusted``: for each grantor (an Ed25519
+    ``did:key``), the ML-DSA public keys the verifier trusts **for that grantor**,
+    each written as a container's ``pub`` member is (multibase base58btc of
+    ``multicodec || raw public key``).
+
+    It returns a key only for the grantor it is listed under. Asked about a
+    ``kid`` it does not hold for a listed grantor, it returns one of that
+    grantor's keys (one of the same suite if there is one), so the entry fails
+    (``kid-mismatch``) and the grant is rejected under ``auto`` as well: an
+    enrolled grantor never gets ``None``, so ``pq_trust_inline_pub`` can never
+    put a key the grant carries in place of the enrolled one. Asked about a
+    grantor it lists no key for, it returns ``None``.
+
+    What it returns is marked issuer-aware (:data:`PQ_ISSUER_AWARE_MARKER`), so it
+    may be combined with ``pq_trust_inline_pub=True`` (trust on first use for
+    grantors it does not list).
+
+    Raises ``TypeError`` / ``ValueError`` for a map that is not of this shape (a
+    grantor that is not an Ed25519 ``did:key``, a key that is not a multibase
+    ML-DSA public key, more than :data:`MAX_TRUSTED_GRANTORS` grantors or
+    :data:`MAX_KEYS_PER_GRANTOR` keys for one), and :class:`PQUnavailableError`
+    without the ``pq`` extra.
+    """
+    try:
+        from sm_signing import SigningError, key_id, multikey_decode
+    except ImportError as exc:
+        raise PQUnavailableError(f"a resolver over ML-DSA public keys needs the hybrid profile; {_INSTALL_HINT}") from exc
+    if not isinstance(trusted, Mapping):
+        raise TypeError("trusted keys must be a mapping: grantor did:key -> list of multibase public keys")
+    if len(trusted) > MAX_TRUSTED_GRANTORS:
+        raise ValueError(f"more than {MAX_TRUSTED_GRANTORS} grantors")
+    held: dict[str, dict[tuple[str, str], bytes]] = {}
+    for grantor, keys in trusted.items():
+        if not canonical_grantor(grantor):
+            raise ValueError("a grantor is not an Ed25519 did:key")
+        if isinstance(keys, str | bytes) or not isinstance(keys, Iterable):
+            raise TypeError(f"the keys of {grantor} must be a list of multibase public keys")
+        listed = list(keys)
+        if len(listed) > MAX_KEYS_PER_GRANTOR:
+            raise ValueError(f"more than {MAX_KEYS_PER_GRANTOR} keys for {grantor}")
+        for encoded in listed:
+            if not isinstance(encoded, str) or len(encoded) > MAX_PUB_CHARS:
+                raise ValueError(f"a key of {grantor} is not a multibase ML-DSA public key")
+            try:
+                alg, raw = multikey_decode(encoded)
+            except (ValueError, SigningError) as exc:
+                raise ValueError(f"a key of {grantor} is not a multibase ML-DSA public key: {exc}") from exc
+            if not alg.is_post_quantum:
+                raise ValueError(f"a key of {grantor} is an {alg} key, not an ML-DSA public key")
+            held.setdefault(grantor, {})[(str(alg), str(key_id(raw)))] = bytes(raw)
+
+    def resolve(grantor_did: str, alg: str, kid: str) -> bytes | None:
+        keys = held.get(grantor_did)
+        if not keys:
+            return None
+        found = keys.get((str(alg), kid))
+        if found is not None:
+            return found
+        same_suite = [k for (a, _), k in keys.items() if a == str(alg)]
+        return same_suite[0] if same_suite else next(iter(keys.values()))
+
+    setattr(resolve, PQ_ISSUER_AWARE_MARKER, True)
+    return resolve
 
 
 def find_container(grant: object) -> tuple[bool, Any]:
@@ -377,6 +468,18 @@ class PinStage:
         return None
 
 
+def _require_issuer_aware(resolver: object, trust_inline_pub: object) -> None:
+    """Raise ``ValueError`` when ``trust_inline_pub`` is truthy and ``resolver`` is
+    given but not marked issuer-aware. Any truthy switch counts as trust here, so a
+    switch that is not a ``bool`` cannot slip past this check."""
+    if trust_inline_pub and resolver is not None and not is_issuer_aware(resolver):
+        raise ValueError(
+            "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware resolver: build it with "
+            f"sm_dat.pq_issuer_key_resolver(...), or set {PQ_ISSUER_AWARE_MARKER} = True on a resolver that "
+            "never returns None for a grantor it holds keys for"
+        )
+
+
 def check_pq_args(
     pq_policy: object,
     pq_key_resolver: object,
@@ -389,6 +492,7 @@ def check_pq_args(
     weaker one, and a switch that widens what is trusted or writes a pin must be
     an actual ``bool``, not something truthy."""
     check_policy(pq_policy)
+    _require_issuer_aware(pq_key_resolver, pq_trust_inline_pub)
     for name, value in (("pq_trust_inline_pub", pq_trust_inline_pub), ("pq_pin_new", pq_pin_new)):
         if not isinstance(value, bool):
             raise TypeError(f"{name} must be a bool, got {type(value).__name__}")
@@ -423,6 +527,23 @@ class PQContext:
     stage: PinStage | None = None
     #: Every grant whose signatures were checked, in order.
     reports: list[Any] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # Built directly, the context gets the checks :meth:`of` makes on the same
+        # values: a caller mistake raises, it never selects a weaker check.
+        check_policy(self.policy)
+        _require_issuer_aware(self.resolver, self.trust_inline_pub)
+        if not isinstance(self.trust_inline_pub, bool):
+            raise TypeError(f"trust_inline_pub must be a bool, got {type(self.trust_inline_pub).__name__}")
+        if self.policy == "classical" and self.trust_inline_pub:
+            raise ValueError("trust_inline_pub has no effect under policy 'classical'")
+        if self.resolver is not None and not callable(self.resolver):
+            raise TypeError("resolver must be callable: (grantor_did, alg, kid) -> public key bytes or None")
+        for name, value in (("store", self.store), ("stage", self.stage)):
+            if value is not None and not (
+                callable(getattr(value, "get", None)) and callable(getattr(value, "pin", None))
+            ):
+                raise TypeError(f"{name} must provide get(subject) and pin(subject, alg, kid, *, pub=None)")
 
     @classmethod
     def of(
@@ -518,7 +639,12 @@ def check(
     grant, nor for a resolver that raises. An exception raised by the binding
     store itself propagates: it says the store is unavailable, which is not a
     property of the grant.
+
+    A context with a truthy ``trust_inline_pub`` and a resolver that is not marked
+    issuer-aware raises ``ValueError`` (a caller mistake, checked again here however
+    the context was built or changed).
     """
+    _require_issuer_aware(pq.resolver, pq.trust_inline_pub)
     if pq.policy == "classical":
         return PQCheck(True, present, PQ_NOT_CHECKED, "policy-classical",
                        "policy 'classical' ignores the post-quantum container")
