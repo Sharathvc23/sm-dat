@@ -23,6 +23,23 @@ All notable changes to this project are documented here. The format follows
   ML-DSA public key, ...]}`, marked issuer-aware. For a listed grantor and an
   unknown `kid` it answers with one of that grantor's keys, so the entry fails
   (`kid-mismatch`); it never answers for one grantor with another's key.
+- `is_issuer_aware(resolver)`, exported from `sm_dat`: whether a resolver carries the
+  marker.
+
+### Fixed
+- **A `PQContext` built directly is checked.** Before, constructing it by hand skipped
+  every check `PQContext.of` makes, so `sm_dat.pq.check` with an unmarked resolver and
+  `trust_inline_pub=True` accepted an attacker's in-grant key. Construction now raises
+  for an unknown policy, a non-bool switch, the switch under `classical`, a resolver
+  that is not callable, a store or stage without `get` and `pin`, and trust on first
+  use with an unmarked resolver; `check` repeats the last check. For that check any
+  truthy switch counts as trust, and it runs before the bool check, so a truthy
+  non-bool `pq_trust_inline_pub` with an unmarked resolver now raises `ValueError` (it
+  raised `TypeError`).
+- README and SPEC: `functools.partial`, lambdas and bound methods drop the marker (the
+  call then raises); `functools.wraps` and `lru_cache` copy it, so such a wrapper must
+  keep the contract. They also state what the helper does for an unknown `kid` of an
+  enrolled grantor (`kid-mismatch`, rejected under `auto` too).
 
 Stored vectors are byte-identical, and no vector configuration changed (none
 combines a resolver with `pq_trust_inline_pub`).

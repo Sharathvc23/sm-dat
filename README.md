@@ -116,6 +116,14 @@ print(v.status, v.reason, v.pq_status, v.pq_reason, v.pq_key_source)
   or set `__sm_pq_issuer_aware__ = True` on your own resolver once it never returns `None` for a
   grantor it holds keys for. Any other resolver with `pq_trust_inline_pub=True` raises
   `ValueError`. `Verdict.pq_verified` is `True` only for a key from your resolver or a pin.
+- The marker is a promise about behaviour, kept as a plain attribute. `functools.partial`, a
+  lambda and a bound method that wrap a marked resolver do not carry it, so the opt-in with one
+  of them raises `ValueError` (mark the wrapper yourself if it keeps the rule). `functools.wraps`
+  and `functools.lru_cache` copy it, so such a wrapper must keep the rule: never swallow an
+  exception the resolver raises, never return `None` for a grantor it holds keys for. For an
+  unknown `kid` of an enrolled grantor, `pq_issuer_key_resolver` answers with one of that
+  grantor's keys, so the grant fails `kid-mismatch` (`VIOLATED(pq_signature)` under `auto` too)
+  and nothing is pinned. `is_issuer_aware(resolver)` tells whether a resolver is marked.
 - Every verdict reports `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
   `not-checked`), `pq_reason` and `pq_key_source` separately from its status. A post-quantum
   rejection is `VIOLATED(pq_signature)`. The chain walk applies the policy to every ancestor.

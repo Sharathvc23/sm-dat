@@ -625,6 +625,19 @@ follows the same rule. Any other resolver combined with the opt-in raises `Value
 verification (or `make_dat_verifier`) is called. The opt-in with **no** resolver is pure trust on
 first use and is unchanged; pins still guard repeat use.
 
+The marker is a promise about behaviour, kept as a plain attribute. `functools.partial`, a
+lambda and a bound method that wrap a marked resolver do not carry it, so the opt-in together
+with one of them raises `ValueError` (mark the wrapper yourself if it keeps the rule).
+`functools.wraps` (`update_wrapper`) and `functools.lru_cache` copy it, so such a wrapper must
+keep the rule: it must never swallow an exception the resolver raises, and never return `None`
+for a grantor the resolver holds keys for. For a `kid` that is none of an enrolled grantor's keys,
+`pq_issuer_key_resolver` answers with one of that grantor's keys, so the entry fails with
+`kid-mismatch`: the grant is `VIOLATED(pq_signature)` under `auto` as under `pq-required`, and
+nothing is pinned. (A resolver that raises for such a `kid` instead gets `not-checked` under
+`auto`; both are safe, and this one is the stricter.) A `PQContext` built directly gets the
+checks `PQContext.of` makes, and the low-level `check` repeats the issuer-aware check; for that
+check any truthy `pq_trust_inline_pub` counts as trust.
+
 A rejection is `VIOLATED(pq_signature)`. Every verdict reports, separately from its status:
 `classical_ok` (Ed25519 verified / did not / not reached), `pq_present`, `pq_status`
 (`verified` / `failed` / `not-checked`), `pq_reason`, `pq_key_source`, `pq_pin_required`, and
@@ -858,7 +871,7 @@ post-quantum keyword arguments: `pq_policy` (`"classical"`, `"auto"` default, `"
 profile), `pq_trust_inline_pub` and, except on `make_dat_verifier` (which never pins, §8.1.6),
 `pq_pin_new`. `pq_trust_inline_pub=True` with a resolver needs one marked issuer-aware
 (§8.1.4): `pq_issuer_key_resolver(trusted)` builds one, and `PQ_ISSUER_AWARE_MARKER` names the
-attribute (`__sm_pq_issuer_aware__`).
+attribute (`__sm_pq_issuer_aware__`). `is_issuer_aware(resolver)` tells whether a resolver carries it.
 
 *Not in 0.1:* a `GrantStore` (persistent grant/revocation-list store for grantors) is
 roadmap — grants and revocation lists are plain dicts/lists you persist yourself today.

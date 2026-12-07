@@ -43,6 +43,7 @@ from .pq import (
     PQKeyResolver,
     PQStoreUnavailable,
     PQUnavailableError,
+    is_issuer_aware,
     pq_available,
     pq_issuer_key_resolver,
 )
@@ -97,6 +98,7 @@ __all__ = [
     "PQStoreUnavailable",
     "PQUnavailableError",
     "check_grant_signatures",
+    "is_issuer_aware",
     "pq_available",
     "pq_issuer_key_resolver",
     "pq_signing_input",

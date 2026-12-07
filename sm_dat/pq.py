@@ -468,6 +468,18 @@ class PinStage:
         return None
 
 
+def _require_issuer_aware(resolver: object, trust_inline_pub: object) -> None:
+    """Raise ``ValueError`` when ``trust_inline_pub`` is truthy and ``resolver`` is
+    given but not marked issuer-aware. Any truthy switch counts as trust here, so a
+    switch that is not a ``bool`` cannot slip past this check."""
+    if trust_inline_pub and resolver is not None and not is_issuer_aware(resolver):
+        raise ValueError(
+            "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware resolver: build it with "
+            f"sm_dat.pq_issuer_key_resolver(...), or set {PQ_ISSUER_AWARE_MARKER} = True on a resolver that "
+            "never returns None for a grantor it holds keys for"
+        )
+
+
 def check_pq_args(
     pq_policy: object,
     pq_key_resolver: object,
@@ -480,6 +492,7 @@ def check_pq_args(
     weaker one, and a switch that widens what is trusted or writes a pin must be
     an actual ``bool``, not something truthy."""
     check_policy(pq_policy)
+    _require_issuer_aware(pq_key_resolver, pq_trust_inline_pub)
     for name, value in (("pq_trust_inline_pub", pq_trust_inline_pub), ("pq_pin_new", pq_pin_new)):
         if not isinstance(value, bool):
             raise TypeError(f"{name} must be a bool, got {type(value).__name__}")
@@ -491,12 +504,6 @@ def check_pq_args(
                 raise ValueError(f"{name} has no effect under pq_policy='classical'")
     if pq_key_resolver is not None and not callable(pq_key_resolver):
         raise TypeError("pq_key_resolver must be callable: (grantor_did, alg, kid) -> public key bytes or None")
-    if pq_trust_inline_pub and pq_key_resolver is not None and not is_issuer_aware(pq_key_resolver):
-        raise ValueError(
-            "pq_trust_inline_pub=True with a pq_key_resolver needs an issuer-aware resolver: build it with "
-            f"sm_dat.pq_issuer_key_resolver(...), or set {PQ_ISSUER_AWARE_MARKER} = True on a resolver that "
-            "never returns None for a grantor it holds keys for"
-        )
     if pq_binding_store is not None and not (
         callable(getattr(pq_binding_store, "get", None)) and callable(getattr(pq_binding_store, "pin", None))
     ):
@@ -520,6 +527,23 @@ class PQContext:
     stage: PinStage | None = None
     #: Every grant whose signatures were checked, in order.
     reports: list[Any] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # Built directly, the context gets the checks :meth:`of` makes on the same
+        # values: a caller mistake raises, it never selects a weaker check.
+        check_policy(self.policy)
+        _require_issuer_aware(self.resolver, self.trust_inline_pub)
+        if not isinstance(self.trust_inline_pub, bool):
+            raise TypeError(f"trust_inline_pub must be a bool, got {type(self.trust_inline_pub).__name__}")
+        if self.policy == "classical" and self.trust_inline_pub:
+            raise ValueError("trust_inline_pub has no effect under policy 'classical'")
+        if self.resolver is not None and not callable(self.resolver):
+            raise TypeError("resolver must be callable: (grantor_did, alg, kid) -> public key bytes or None")
+        for name, value in (("store", self.store), ("stage", self.stage)):
+            if value is not None and not (
+                callable(getattr(value, "get", None)) and callable(getattr(value, "pin", None))
+            ):
+                raise TypeError(f"{name} must provide get(subject) and pin(subject, alg, kid, *, pub=None)")
 
     @classmethod
     def of(
@@ -615,7 +639,12 @@ def check(
     grant, nor for a resolver that raises. An exception raised by the binding
     store itself propagates: it says the store is unavailable, which is not a
     property of the grant.
+
+    A context with a truthy ``trust_inline_pub`` and a resolver that is not marked
+    issuer-aware raises ``ValueError`` (a caller mistake, checked again here however
+    the context was built or changed).
     """
+    _require_issuer_aware(pq.resolver, pq.trust_inline_pub)
     if pq.policy == "classical":
         return PQCheck(True, present, PQ_NOT_CHECKED, "policy-classical",
                        "policy 'classical' ignores the post-quantum container")

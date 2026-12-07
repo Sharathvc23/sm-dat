@@ -200,3 +200,73 @@ def test_the_helper_rejects_a_malformed_map(trusted: Any, error: type[Exception]
 def test_the_helper_bounds_the_keys_per_grantor() -> None:
     with pytest.raises(ValueError, match="more than"):
         pq_issuer_key_resolver({P.did: [pub_of(KEYS["P"])] * 17})
+
+
+# --- the low-level check, and a context built directly ------------------------------
+
+SWITCHES = (True, 1, "yes")
+
+
+def none_resolver(grantor_did: str, alg: str, kid: str) -> bytes | None:
+    """A caller-written resolver that never says "enrolled"."""
+    return None
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_a_directly_built_context_is_refused(switch: Any) -> None:
+    from sm_dat.pq import PQContext
+
+    with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_MARKER):
+        PQContext("pq-required", none_resolver, None, switch)
+    with pytest.raises(ValueError, match="pq_issuer_key_resolver"):
+        PQContext.of("pq-required", none_resolver, None, switch)
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+def test_the_low_level_check_refuses_a_valid_attacker_container(switch: Any) -> None:
+    """A context changed after it was built still meets the guard in ``check``,
+    with a valid attacker container under ``pq-required``."""
+    from sm_dat import pq as pq_module
+    from sm_dat.grant import grant_canonical_for
+
+    forged = attacker_grant()
+    present, container = pq_module.find_container(forged)
+    assert present
+    ctx = pq_module.PQContext("pq-required", none_resolver)
+    ctx.trust_inline_pub = switch
+    with pytest.raises(ValueError, match=PQ_ISSUER_AWARE_MARKER):
+        pq_module.check(present, container, grant_canonical_for(forged), pq=ctx, subject=P.did)
+    assert ctx.reports == []
+
+
+@pytest.mark.parametrize(
+    ("kw", "error"),
+    [
+        ({"policy": "pq-optional"}, ValueError),
+        ({"trust_inline_pub": 1}, TypeError),
+        ({"policy": "classical", "trust_inline_pub": True}, ValueError),
+        ({"resolver": "not callable"}, TypeError),
+        ({"store": object()}, TypeError),
+        ({"stage": object()}, TypeError),
+    ],
+)
+def test_a_directly_built_context_gets_the_other_checks_too(kw: dict[str, Any], error: type) -> None:
+    from sm_dat.pq import PQContext
+
+    with pytest.raises(error):
+        PQContext(**kw)
+
+
+def test_a_directly_built_context_without_the_switch_or_without_a_resolver_is_accepted() -> None:
+    from sm_dat.pq import PQContext
+
+    assert PQContext("pq-required", none_resolver).trust_inline_pub is False
+    assert PQContext("pq-required", None, None, True).resolver is None
+
+
+def test_the_predicate_is_exported() -> None:
+    import sm_dat
+
+    assert "is_issuer_aware" in sm_dat.__all__
+    assert sm_dat.is_issuer_aware(none_resolver) is False
+    assert sm_dat.is_issuer_aware(pq_issuer_key_resolver({})) is True
