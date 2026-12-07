@@ -15,6 +15,33 @@ from typing import Any, Iterable
 from ._time import require_rfc3339
 
 
+class LedgerAmountError(ValueError):
+    """A ledger entry's amount cannot be read as a non-negative integer in the
+    minor unit of a known currency. The sum it belongs to is then undefined, so
+    :meth:`LedgerContext.period_sum` refuses it rather than skipping the entry
+    (a skipped entry undercounts, which admits spend over the cap)."""
+
+
+def is_minor_units(x: Any) -> bool:
+    """A non-negative ``int`` (not ``bool``): the only amount the per-period and
+    per-action caps accept (SPEC §4.3). A float is refused because JCS writes
+    ``99.0`` and ``99`` the same, so a signature does not pin which was meant; a
+    negative amount is refused because it would offset later spend."""
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
+def _label(entry: dict[str, Any]) -> str:
+    rid = entry.get("receipt_id")
+    return repr(rid[:80]) if isinstance(rid, str) else "without a string receipt_id"
+
+
+def _kind(x: Any) -> str:
+    """What an amount that is not minor units is, without echoing its value."""
+    if isinstance(x, int) and not isinstance(x, bool):
+        return "a negative integer"
+    return type(x).__name__
+
+
 def _parse(ts: str) -> datetime:
     """The ledger is the verifier's own data: a timestamp that is not RFC 3339 with
     an offset raises ``ValueError`` (a naive one used to be read in local time)."""
@@ -52,12 +79,18 @@ class LedgerContext:
         for r in receipts:
             if grant_id not in (r.get("authority_chain") or []):
                 continue
-            amt = (r.get("action") or {}).get("amount") or {}
+            amt = (r.get("action") or {}).get("amount")
+            if amt is None:
+                cents = cur = None
+            elif isinstance(amt, dict):
+                cents, cur = amt.get("cents"), amt.get("currency")
+            else:
+                cents, cur = amt, None  # unreadable: period_sum refuses it, never skips it
             out.append({
                 "issued_at": r.get("issued_at"),
                 "receipt_id": r.get("receipt_id") or "",
-                "amount_cents": amt.get("cents"),
-                "currency": amt.get("currency"),
+                "amount_cents": cents,
+                "currency": cur,
             })
         return cls(out)
 
@@ -67,17 +100,33 @@ class LedgerContext:
         (b) strictly precede the action under test in the total order
         ``(issued_at, receipt_id)`` — SPEC §4.2. Excludes the action itself
         (caller adds it). Same-``issued_at`` peers are ordered by ``receipt_id``
-        ascending, so the sum is deterministic regardless of insertion order."""
+        ascending, so the sum is deterministic regardless of insertion order.
+
+        Every entry must either carry no amount at all (``amount_cents`` and
+        ``currency`` both absent or ``None``), or name a currency. An entry in
+        ``currency`` must carry a non-negative integer ``amount_cents``. Anything
+        else raises :class:`LedgerAmountError` (a ``ValueError``): a float, a
+        ``bool``, a negative amount, or an amount without a currency is never
+        skipped, because skipping it would undercount the window."""
         as_of_dt = _parse(as_of)
         lo = _window_start(as_of_dt, period, anchor)
         here = (as_of_dt, as_of_receipt_id or "")
         total = 0
         for e in self.entries:
-            if e.get("currency") != currency or not isinstance(e.get("amount_cents"), int):
-                continue
+            cents, cur = e.get("amount_cents"), e.get("currency")
+            if cents is None and cur is None:
+                continue  # an entry that moved no money
+            if not isinstance(cur, str):
+                raise LedgerAmountError(f"ledger entry {_label(e)}: an amount without a currency")
+            if cur != currency:
+                continue  # another currency is bounded separately (SPEC §4.3)
+            if not is_minor_units(cents):
+                raise LedgerAmountError(
+                    f"ledger entry {_label(e)}: amount_cents must be a non-negative "
+                    f"integer, not {_kind(cents)}")
             t = _parse(e["issued_at"])
             if t < lo:
                 continue
             if (t, e.get("receipt_id") or "") < here:   # strictly prior in total order
-                total += e["amount_cents"]
+                total += cents
         return total

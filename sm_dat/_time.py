@@ -23,9 +23,12 @@ def parse_rfc3339(ts: Any) -> datetime | None:
         return None
     try:
         d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
+        # A local time at the edge of the range can name an instant outside it:
+        # 9999-12-31T23:59:59-01:00 is year 10000 in UTC, and ``astimezone``
+        # raises OverflowError for it.
+        return d.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    return d.astimezone(timezone.utc)
 
 
 def require_rfc3339(ts: Any, what: str) -> datetime:

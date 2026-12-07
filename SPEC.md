@@ -209,7 +209,13 @@ only for this boundary membership, which is exactly where it must be pinned.
 
 ### 4.3 Currency
 
-All amount math is integer cents in a single currency per grant (`amount_currency`). Cross-
+All amount math is integer cents in a single currency per grant (`amount_currency`). An amount a
+cap reads, in the action or in a prior receipt, MUST be a non-negative integer in the currency's
+minor unit (not a boolean, not a float: JCS writes `99.0` and `99` the same, so a signature does
+not pin which was meant). An action carrying any other amount is `VIOLATED(malformed)`. A prior
+receipt that carries one, or an amount without a currency, MUST NOT be skipped from the window
+sum: the sum is undefined and the verdict is `INDETERMINATE(accounting_required)`. A negative
+amount would otherwise offset later spend and a skipped one would undercount it. Cross-
 currency grants are out of scope for `0.1`; issue separate grants per currency. A grant with a cap
 and no `amount_currency` bounds each currency separately (the window sum is taken in the action's
 currency); set `amount_currency` to bound the total.

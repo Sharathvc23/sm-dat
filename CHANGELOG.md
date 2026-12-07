@@ -35,12 +35,25 @@ All notable changes to this project are documented here. The format follows
   `R = identity, S = 0` under a small-order grantor `did:key` verified for any content. Such
   keys, and non-canonical ones (y ≥ p), are refused (`sm_dat.grant.ed25519_key_problem`);
   the signature must be canonical base64.
+- **Amounts are non-negative integers in the minor unit** (present before 0.4.2). The window
+  sum skipped a prior receipt whose `amount_cents` was a float (`99.0`, which JCS writes the
+  same as `99`), and accepted a negative one, which offset later spend: under a 100-per-day
+  cap an agent could spend without limit. Wherever a cap reads an amount it must now be a
+  non-negative `int` (not `bool`). An action with any other amount is `VIOLATED(malformed)`;
+  a prior receipt or ledger entry with one, or with an amount but no currency, is never
+  skipped: `LedgerContext.period_sum` raises `LedgerAmountError` (a `ValueError`) and
+  `verify_grant` answers `INDETERMINATE(accounting_required)` (SPEC §4.3).
+- **`parse_rfc3339` never raises.** A local time that is past year 9999 in UTC
+  (`9999-12-31T23:59:59-01:00`) raised `OverflowError` from `verify_grant`,
+  `StaticRevocationList` and `LedgerContext`. It is now not a timestamp: `malformed` in a
+  grant or an action, `ValueError` in verifier data.
 
 ### Vectors
 - **Corrected.** The sub-delegation child templates in `vectors/_generate.py` dropped the
   parent's `jurisdictions`, which is the widening fixed above, so vectors 25-28 and 43-60
   were wrong as stated ("valid narrowing"). Their children now carry `jurisdictions:
-  ["US-MA"]`; every expected verdict is unchanged. Vector 44's grandchild likewise.
+  ["US-MA"]`; every expected verdict is unchanged. Vector 44's grandchild likewise, and
+  vector 56's child, so that the currency is the only dimension it changes.
 - **Added** (`since: 0.4.2`): 61 jurisdictions dropped, 62 counterparty allowlist dropped,
   63 period shortened, 64 period anchor changed, 65 period cap with an amount in another
   currency.
@@ -51,6 +64,8 @@ All notable changes to this project are documented here. The format follows
   and root, presented directly for the same action and ledger history, are SATISFIED.
   `hypothesis` joins the `dev` extra. Boundary tests for windows, caps, depth, the total
   order, revocation edges and the time-zone independence above.
+- Amount tests, including a property test that no sequence of integer, negative, float,
+  `bool` or absent amounts moves more than a per-period cap.
 
 ## [0.4.1] — 2026-12-07
 

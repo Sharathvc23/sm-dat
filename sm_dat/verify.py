@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection
 from . import pq as _pq
 from ._time import parse_rfc3339 as _parse_rfc3339
 from .grant import grant_canonical_for, verify_grant_signature
-from .ledger import LedgerContext
+from .ledger import LedgerAmountError, LedgerContext, is_minor_units
 from .pq import PQ_NOT_CHECKED, PQ_NOT_EVALUATED, PQ_SIGNATURE_REASON, PQContext, PQKeyResolver
 
 if TYPE_CHECKING:
@@ -508,20 +508,22 @@ def _verify_grant(
     if has_period_cap:
         if not isinstance(sf, dict) or not isinstance(amount, dict):
             return v("malformed", "scope.stateful and action.amount must be objects")
+        # An action that carries an amount carries it as a non-negative integer in
+        # the minor unit (SPEC §4.3). A float went uncounted by the ledger sum, and a
+        # negative amount offset later spend, so either one admitted unbounded spend.
+        if amount and not is_minor_units(amount.get("cents")):
+            return v("malformed", "action.amount.cents must be a non-negative integer (minor units)")
         if ledger_context is None:
             return ind("accounting_required", "per-period cap needs a ledger context")
         cur = sl.get("amount_currency") or amount.get("currency")
         if not isinstance(cur, str):
             return ind("accounting_required", "per-period amount cap requires a currency")
         cap, period, anchor = sf["amount_cents_per_period_max"], sf.get("period"), sf.get("period_anchor", "calendar")
-        this = amount.get("cents") or 0
-        # Each guard below turns what used to be an exception into a verdict; none
-        # rejects a value that used to be decided.
+        this = amount.get("cents", 0)
+        # This guard turns what used to be an exception into a verdict.
         if not _is_number(cap) or period not in _PERIODS:
             return v("malformed", "scope.stateful: amount_cents_per_period_max must be a number and "
                                   f"period one of {_PERIODS}")
-        if not _is_number(this):
-            return v("malformed", "action.amount.cents must be a number")
         try:
             prior = ledger_context.period_sum(
                 period=period, anchor=anchor, as_of=issued_at, as_of_receipt_id=receipt_id, currency=cur,
@@ -538,6 +540,10 @@ def _verify_grant(
                 if last != prior:
                     return ind("accounting_required",
                                "no receipt_id for the action, and a prior receipt shares its issued_at")
+        except LedgerAmountError as exc:
+            # A prior receipt whose amount cannot be counted leaves the window sum
+            # undefined: skipping it would undercount (SPEC §5.4 O2).
+            return ind("accounting_required", str(exc))
         except TypeError:
             if isinstance(receipt_id, str):
                 raise  # the verifier's own ledger is at fault, not the grant
@@ -589,8 +595,11 @@ def _scope_stateless(
         if not isinstance(amount, dict):
             return v("malformed", "action.amount must be an object")
         cents = amount.get("cents")
-        if not isinstance(cents, int):
+        if cents is None:
             return v("amount_cap_exceeded", "action carries no amount to bound")
+        if not is_minor_units(cents):
+            # A negative amount is not "under" a cap: it is not an amount (SPEC §4.3).
+            return v("malformed", "action.amount.cents must be a non-negative integer (minor units)")
         if cents > sl["amount_cents_per_action_max"]:
             return v("amount_cap_exceeded", f"{cents} > {sl['amount_cents_per_action_max']}")
     allow = sl.get("counterparty_allowlist")
