@@ -9,12 +9,16 @@ would slot in here later without changing callers.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Iterable
+
+from ._time import require_rfc3339
 
 
 def _parse(ts: str) -> datetime:
-    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
+    """The ledger is the verifier's own data: a timestamp that is not RFC 3339 with
+    an offset raises ``ValueError`` (a naive one used to be read in local time)."""
+    return require_rfc3339(ts, "ledger issued_at")
 
 
 def _window_start(as_of: datetime, period: str, anchor: str) -> datetime:
