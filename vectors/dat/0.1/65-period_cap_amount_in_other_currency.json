@@ -1,0 +1,73 @@
+{
+  "action": {
+    "amount": {
+      "cents": 5000,
+      "currency": "EUR"
+    },
+    "category": "purchase",
+    "counterparty_label": "domain:amctheatres.com",
+    "human_summary": "2 tickets",
+    "jurisdiction": "US-MA",
+    "outcome": "completed"
+  },
+  "agent_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+  "expect": [
+    "VIOLATED",
+    "amount_currency_mismatch"
+  ],
+  "grant": {
+    "authorization_ceremony": null,
+    "delegation": {
+      "max_depth": 4,
+      "parent_grant_id": null
+    },
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:f3c571ccc800df34",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "human_summary": "Buy movie tickets, <=$50 each, AMC only, MA/NY.",
+    "issued_at": "2026-04-01T00:00:00Z",
+    "not_after": "2026-06-30T23:59:59Z",
+    "not_before": "2026-04-01T00:00:00Z",
+    "revocation": null,
+    "scope": {
+      "action_categories": [
+        "purchase"
+      ],
+      "predicate": null,
+      "stateful": {
+        "amount_cents_per_period_max": 5000,
+        "period": "month"
+      },
+      "stateless": {
+        "amount_currency": "USD",
+        "counterparty_allowlist": [
+          "domain:amctheatres.com"
+        ],
+        "jurisdictions": [
+          "US-MA",
+          "US-NY"
+        ]
+      }
+    },
+    "signature": "LGtEhgcDv9H5Oko65JxNyKwpbH0n1F1PrZkNyjQfop5hmbGlJf4zWUMfwphKvvPd3JRL4Wk3GuPKa0sr6inXAA==",
+    "version": "dat/0.1"
+  },
+  "issued_at": "2026-04-10T19:00:00Z",
+  "kind": "grant",
+  "ledger": [
+    {
+      "action": {
+        "amount": {
+          "cents": 5000,
+          "currency": "EUR"
+        }
+      },
+      "authority_chain": [
+        "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:f3c571ccc800df34"
+      ],
+      "issued_at": "2026-04-02T10:00:00Z"
+    }
+  ],
+  "name": "period_cap_amount_in_other_currency",
+  "since": "0.4.2"
+}

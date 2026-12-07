@@ -1,0 +1,106 @@
+{
+  "expect": [
+    "VIOLATED",
+    "attenuation_breach"
+  ],
+  "grants": [
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": null
+      },
+      "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:172ade4026a412f1",
+      "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+      "human_summary": "Buy movie tickets, <=$50 each, AMC only, MA/NY.",
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": null,
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {
+          "amount_cents_per_period_max": 5000,
+          "period": "month",
+          "period_anchor": "rolling"
+        },
+        "stateless": {
+          "amount_cents_per_action_max": 5000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA",
+            "US-NY"
+          ]
+        }
+      },
+      "signature": "5Scsq6sHkpVeIbwtfYs/JAR7+4rltDbwIOccM9X1nPE57BTw9UBDCZWEjudpRHZ44OyFJ7SIIZ2uyshWdSsCBw==",
+      "version": "dat/0.1"
+    },
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:172ade4026a412f1"
+      },
+      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:6ed4944f0f9148ed",
+      "grantee_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2",
+      "grantor_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "human_summary": "Sub: <=$30, AMC only.",
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": null,
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {
+          "amount_cents_per_period_max": 5000,
+          "period": "day",
+          "period_anchor": "rolling"
+        },
+        "stateless": {
+          "amount_cents_per_action_max": 3000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA"
+          ]
+        }
+      },
+      "signature": "mZqzM2RovMpfou4uh8lKdzymIakeRG/S+qoym724A/XLwmF2Wn17Xcrk/aDYnku2MBXWdTWNeFhVaIYgrY/sCQ==",
+      "version": "dat/0.1"
+    }
+  ],
+  "kind": "chain",
+  "name": "subdelegation_period_shortened",
+  "receipt": {
+    "action": {
+      "amount": {
+        "cents": 2500,
+        "currency": "USD"
+      },
+      "category": "purchase",
+      "counterparty_label": "domain:amctheatres.com",
+      "human_summary": "2 tickets",
+      "jurisdiction": "US-MA",
+      "outcome": "completed"
+    },
+    "authority_chain": [
+      "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:6ed4944f0f9148ed"
+    ],
+    "issued_at": "2026-04-10T19:00:00Z",
+    "issuer_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2"
+  },
+  "since": "0.4.2"
+}
