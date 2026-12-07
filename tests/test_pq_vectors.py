@@ -87,8 +87,10 @@ def test_profile_verdict(path: pathlib.Path, config_name: str, policy: str) -> N
     if verdict.pq_key_source is not None:
         got["pq_key_source"] = verdict.pq_key_source
     assert got == want, verdict.pq_detail
-    # Never collapse "not checked" into "verified".
-    assert (verdict.pq_verified is True) == (verdict.pq_status == "verified")
+    # Never collapse "not checked" into "verified", and never call a key that only
+    # the grant itself carries verified.
+    trusted = verdict.pq_status == "verified" and verdict.pq_key_source != "inline"
+    assert (verdict.pq_verified is True) == trusted
 
 
 def test_profile_vectors_do_not_touch_the_plain_corpus() -> None:

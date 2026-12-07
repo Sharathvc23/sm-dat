@@ -34,6 +34,7 @@ from .grant import (
 from .ledger import LedgerContext
 from .pq import (
     PQ_EXTENSION_KEY,
+    PQ_ISSUER_AWARE_MARKER,
     PQ_KEY_SOURCES,
     PQ_POLICIES,
     PQ_PROFILE,
@@ -43,6 +44,7 @@ from .pq import (
     PQStoreUnavailable,
     PQUnavailableError,
     pq_available,
+    pq_issuer_key_resolver,
 )
 from .revocation import StaticRevocationList
 from .verify import (
@@ -84,6 +86,7 @@ __all__ = [
     "INDETERMINATE",
     # optional post-quantum signatures (SPEC §8.1; the `pq` extra)
     "PQ_EXTENSION_KEY",
+    "PQ_ISSUER_AWARE_MARKER",
     "PQ_KEY_SOURCES",
     "PQ_POLICIES",
     "PQ_PROFILE",
@@ -95,5 +98,6 @@ __all__ = [
     "PQUnavailableError",
     "check_grant_signatures",
     "pq_available",
+    "pq_issuer_key_resolver",
     "pq_signing_input",
 ]

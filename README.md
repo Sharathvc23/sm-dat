@@ -111,6 +111,11 @@ print(v.status, v.reason, v.pq_status, v.pq_reason, v.pq_key_source)
 - `pq_pin_new=True` pins a grantor's key only after the whole verification succeeded, and only a
   key your resolver returned; a key from the grant's own `pub` is pinned only with
   `pq_trust_inline_pub=True` (trust on first use). `make_dat_verifier` never pins.
+- Trust on first use together with a resolver needs a resolver that can say "this grantor is
+  enrolled": build it with `pq_issuer_key_resolver({grantor_did: [multibase ML-DSA key, ...]})`,
+  or set `__sm_pq_issuer_aware__ = True` on your own resolver once it never returns `None` for a
+  grantor it holds keys for. Any other resolver with `pq_trust_inline_pub=True` raises
+  `ValueError`. `Verdict.pq_verified` is `True` only for a key from your resolver or a pin.
 - Every verdict reports `classical_ok`, `pq_present`, `pq_status` (`verified` / `failed` /
   `not-checked`), `pq_reason` and `pq_key_source` separately from its status. A post-quantum
   rejection is `VIOLATED(pq_signature)`. The chain walk applies the policy to every ancestor.
