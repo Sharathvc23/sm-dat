@@ -29,7 +29,7 @@ sign-off model. Add `Signed-off-by: Your Name <you@example.com>` to every commit
 - **No expansion of the envelope or verification surface without an RFC-style PR
   to `SPEC.md` first.**
 - **No domain- or deployment-specific content** — this is a generic primitive.
-- Keep the core dependency-free and deterministic: optional engines (e.g. a CEL
+- Keep the core dependency-free and deterministic: optional engines (e.g. an expression-language
   predicate evaluator) are *injected*, never bundled.
 
 ## Local checks before pushing

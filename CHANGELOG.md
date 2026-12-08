@@ -59,10 +59,10 @@ All notable changes to this project are documented here. The format follows
   currency.
 
 ### Tests
-- Property test (Hypothesis) of the attenuation invariant over every scope dimension, for
+- Property-based test of the attenuation invariant over every scope dimension, for
   two- and three-level chains: whenever a receipt is SATISFIED through a child, its parent
   and root, presented directly for the same action and ledger history, are SATISFIED.
-  `hypothesis` joins the `dev` extra. Boundary tests for windows, caps, depth, the total
+  A property-based test runner joins the `dev` extra. Boundary tests for windows, caps, depth, the total
   order, revocation edges and the time-zone independence above.
 - Amount tests, including a property test that no sequence of integer, negative, float,
   `bool` or absent amounts moves more than a per-period cap.
@@ -297,7 +297,7 @@ Initial release of sm-dat (private phase; publish pending), promoted from `sm-ar
   `verify_grant(..., predicate_evaluator=…)` injects a `(predicate, grant, action) -> bool`
   evaluator. None injected ⇒ `INDETERMINATE(predicate_unsupported)`; false ⇒
   `VIOLATED(predicate_failed)`; raises ⇒ `INDETERMINATE(predicate_error)`. The library bundles
-  no expression engine, keeping the core deterministic. (Advances #2; full CEL annex is 0.2.)
+  no expression engine, keeping the core deterministic. (Advances #2; full predicate annex is 0.2.)
 - **Delegated Authority Token envelope.** A portable, grantor-signed grant — grantee,
   validity window, and a scope of action categories with constraints. Construct with
   `build_grant`; sign with `sign_grant` (Ed25519 over JCS, reusing `sm_arp`, signed by the
@@ -329,6 +329,6 @@ Initial release of sm-dat (private phase; publish pending), promoted from `sm-ar
   asserts the corpus is reproducible.
 
 ### Reserved / deferred to 0.2
-- `authorization_ceremony` (WebAuthn/passkey grantor binding), CEL scope predicates,
+- `authorization_ceremony` (WebAuthn/passkey grantor binding), expression-language scope predicates,
   and distributed/transparency-log revocation. (`dat:initial-bind` and the ARP-side
   `dat_grant_id` bridge ship in 0.1 — see Added above and SPEC §13.)

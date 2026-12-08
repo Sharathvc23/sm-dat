@@ -895,8 +895,8 @@ attribute (`__sm_pq_issuer_aware__`). `is_issuer_aware(resolver)` tells whether 
 *Not in 0.1:* a `GrantStore` (persistent grant/revocation-list store for grantors) is
 roadmap — grants and revocation lists are plain dicts/lists you persist yourself today.
 
-Dependencies: `sm-arp` (identity, canonicalization, signature, Agency Log), `jcs`,
-`cryptography`. No transport, no framework. Optional: the `pq` extra installs `sm-signing[pq]`
+Dependencies: `sm-arp` (identity, canonicalization, signature, Agency Log), an RFC 8785
+canonicalization library and a cryptography library. No transport, no framework. Optional: the `pq` extra installs `sm-signing[pq]`
 (≥ 0.3.1, PyPI), which implements the hybrid profile of §8.1; it is imported only when a
 container or a binding store has to be examined.
 
