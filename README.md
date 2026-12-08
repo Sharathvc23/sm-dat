@@ -203,4 +203,4 @@ MIT © 2026 StellarMinds. See [LICENSE](./LICENSE).
 
 ---
 
-Part of the **NANDA** ecosystem · built by [StellarMinds](https://stellarminds.ai).
+Built by [StellarMinds](https://stellarminds.ai).

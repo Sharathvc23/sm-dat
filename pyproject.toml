@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "StellarMinds", email = "hello@stellarminds.ai" }]
-keywords = ["ai-agents", "authorization", "delegation", "nanda", "arp", "accountability"]
+keywords = ["ai-agents", "authorization", "delegation", "arp", "accountability"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

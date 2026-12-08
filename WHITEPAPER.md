@@ -122,7 +122,7 @@ verification, different conformance corpus.
   binding the signature to a human ceremony — reserved in 0.1, normalized in 0.2. Until
   then it is a stated verifier obligation (SPEC §5.4).
 - **Scope predicates.** A fixed constraint vocabulary keeps conformance deterministic;
-  conditions it cannot express are reserved for an optional, capability-gated CEL
+  conditions it cannot express are reserved for an optional, capability-gated expression-language
   predicate, fenced so it can never weaken the core. The evaluation context and its
   conformance vectors are 0.2 work.
 - **Post-quantum trust is only as old as its records.** A post-quantum signature protects

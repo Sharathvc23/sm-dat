@@ -1,7 +1,7 @@
 """The capability-gated predicate seam (SPEC §4.4).
 
 A predicate is an optional, injected escape hatch. The library bundles no
-evaluator; a caller supplies one (e.g. a CEL engine — see docs/predicate-annex.md).
+evaluator; a caller supplies one (e.g. an expression-language engine — see docs/predicate-annex.md).
 Without one, a non-null predicate is INDETERMINATE — never a silent pass.
 """
 
@@ -30,7 +30,7 @@ def buy(cents: int) -> dict[str, Any]:
 
 
 def cents_lt_4000(_pred: str, _grant: dict[str, Any], action: dict[str, Any]) -> bool:
-    """A tiny stand-in evaluator (a real one parses CEL). Pure, deterministic."""
+    """A tiny stand-in evaluator (a real one parses the predicate language). Pure, deterministic."""
     return (action.get("amount") or {}).get("cents", 0) < 4000
 
 
