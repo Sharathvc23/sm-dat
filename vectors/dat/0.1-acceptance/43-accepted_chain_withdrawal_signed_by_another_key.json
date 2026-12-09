@@ -1,0 +1,118 @@
+{
+  "acceptances": {
+    "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:1f3bffc5ae9c73ba": {
+      "accepted_at": "2026-04-01T00:05:00Z",
+      "grant_digest": "sha256:714e04da1748323108b8a8b3fcc0da6e429b462032ea12c0a44c167af57e0797",
+      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:1f3bffc5ae9c73ba",
+      "grantee_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2",
+      "signature": "UgKDMBadSQ51+DtsplnP9loHcBCfK9c1GMhxoGGYjSqZcAI/6hxhcQBeKT8tbCw7H9aGg4vUdTOPQe7Rsn97Ag==",
+      "version": "dat-acceptance/0.1"
+    },
+    "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:5add7502ebf48582": {
+      "accepted_at": "2026-04-01T00:05:00Z",
+      "grant_digest": "sha256:33263f7fb3c20bfca5faec1a99b5c6c4baeeccc366608e62bccc8efe5bddca9a",
+      "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:5add7502ebf48582",
+      "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "signature": "odyQbWiDProM0OC32NBN85FRmmHdOlqm1zbMiosF8tXIsvVQsFYEmoZ1tCkB7vLXeu8iTjKaukc1HFLxNR+HCA==",
+      "version": "dat-acceptance/0.1"
+    }
+  },
+  "expect": [
+    "SATISFIED",
+    "ok"
+  ],
+  "grants": [
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": null
+      },
+      "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:5add7502ebf48582",
+      "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+      "human_summary": "Buy movie tickets, <=$50 each, AMC only.",
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": null,
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {},
+        "stateless": {
+          "amount_cents_per_action_max": 5000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ]
+        }
+      },
+      "signature": "qnQh52dFjZPTKmHgU1f5SpCvoZIl+Rlf6Ztyy1KY8pOquxb0Obo5+goJNXub0A8WVVK+CyHLlZwI8GueiDQVAQ==",
+      "version": "dat/0.1"
+    },
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:5add7502ebf48582"
+      },
+      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:1f3bffc5ae9c73ba",
+      "grantee_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2",
+      "grantor_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "human_summary": "Sub: <=$30 each, AMC only.",
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": null,
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {},
+        "stateless": {
+          "amount_cents_per_action_max": 3000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ]
+        }
+      },
+      "signature": "wAkiRUQ02QSN3W5lu6v4/6sxfYfpOd7p/uw+evh7XvQPHb9EURoKOy9rHRZMzHn/hI53VMQSKYmnjiIZ8ctuBQ==",
+      "version": "dat/0.1"
+    }
+  ],
+  "kind": "accepted_chain",
+  "name": "accepted_chain_withdrawal_signed_by_another_key",
+  "receipt": {
+    "action": {
+      "amount": {
+        "cents": 2500,
+        "currency": "USD"
+      },
+      "category": "purchase",
+      "counterparty_label": "domain:amctheatres.com",
+      "human_summary": "2 tickets",
+      "outcome": "completed"
+    },
+    "authority_chain": [
+      "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:1f3bffc5ae9c73ba"
+    ],
+    "issued_at": "2026-04-10T19:00:00Z",
+    "issuer_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2"
+  },
+  "withdrawals": [
+    {
+      "grant_digest": "sha256:714e04da1748323108b8a8b3fcc0da6e429b462032ea12c0a44c167af57e0797",
+      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:1f3bffc5ae9c73ba",
+      "grantee_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2",
+      "reason": "ended",
+      "signature": "7hXmsYYwCegTnChp5zX1gdHxZe++lRr2jG7wLOwAO3hyZ1AyhTw7XzF4WAW0K6kJrxGmDso8Vbt7fqaV8B+uDQ==",
+      "version": "dat-withdrawal/0.1",
+      "withdrawn_at": "2026-04-05T00:00:00Z"
+    }
+  ]
+}

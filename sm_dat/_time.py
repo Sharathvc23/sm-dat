@@ -10,15 +10,21 @@ from typing import Any
 # that is ``Z`` or ``±hh:mm``. ``datetime.fromisoformat`` alone also accepts ISO
 # 8601 forms that are not RFC 3339 (``20260521T142301Z``, a space for ``T``, no
 # seconds, week dates, ``+05``, a comma fraction) and naive values, so a value
-# must match this first. A leap second (``:60``) matches but names no instant
-# ``datetime`` can hold, so it is refused.
+# must match this first. Hours run 00-23 and minutes and seconds 00-59, in the
+# time and in the offset: hour 24 and a leap second (``:60``) are refused here,
+# so that the answer does not depend on which of them a given Python's
+# ``fromisoformat`` happens to accept.
 _RFC3339 = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})"
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?"
+    r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 
 
 def parse_rfc3339(ts: Any) -> datetime | None:
-    """An aware UTC ``datetime`` for an RFC 3339 timestamp, else ``None``. Never raises."""
+    """An aware UTC ``datetime`` for an RFC 3339 timestamp, else ``None``. Never raises.
+
+    Instants are held to the microsecond: digits of a fraction past the sixth
+    are dropped, so two timestamps that differ only there compare as equal."""
     if not isinstance(ts, str) or not _RFC3339.fullmatch(ts):
         return None
     try:

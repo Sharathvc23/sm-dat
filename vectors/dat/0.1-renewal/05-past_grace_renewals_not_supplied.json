@@ -1,0 +1,55 @@
+{
+  "action": {
+    "amount": {
+      "cents": 2500,
+      "currency": "USD"
+    },
+    "category": "purchase",
+    "human_summary": "2 tickets",
+    "outcome": "completed"
+  },
+  "agent_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+  "expect": [
+    "INDETERMINATE",
+    "renewal_unknown"
+  ],
+  "grant": {
+    "authorization_ceremony": null,
+    "delegation": {
+      "max_depth": 4,
+      "parent_grant_id": null
+    },
+    "extensions": {
+      "stellarminds.ai.renewal": {
+        "grace_seconds": 3600,
+        "interval_seconds": 86400,
+        "v": 1
+      }
+    },
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:84fb8339994337d0",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "human_summary": "Buy movie tickets, <=$50 each, renewed daily.",
+    "issued_at": "2026-04-01T00:00:00Z",
+    "not_after": "2026-06-30T23:59:59Z",
+    "not_before": "2026-04-01T00:00:00Z",
+    "revocation": null,
+    "scope": {
+      "action_categories": [
+        "purchase"
+      ],
+      "predicate": null,
+      "stateful": {},
+      "stateless": {
+        "amount_cents_per_action_max": 5000,
+        "amount_currency": "USD"
+      }
+    },
+    "signature": "6T1qnAfxI/GNO7qt3vyNyH6yR91tsfpPqEwGyQ4brxW7MrMaVuTQ0vMWHqmVLlFs4fySUSmcgIqaRknboj9iBw==",
+    "version": "dat/0.1"
+  },
+  "issued_at": "2026-04-02T01:00:01Z",
+  "kind": "renewed_grant",
+  "name": "past_grace_renewals_not_supplied",
+  "renewals": null
+}

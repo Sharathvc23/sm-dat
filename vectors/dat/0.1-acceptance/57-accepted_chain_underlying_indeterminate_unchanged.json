@@ -1,0 +1,71 @@
+{
+  "acceptances": [
+    {
+      "accepted_at": "2026-04-01T00:05:00Z",
+      "grant_digest": "sha256:9e6d18313bc7aef4d555d5587cd02e07f1c641ff4c838d8a80a68ecb1121a115",
+      "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:92cec03e6ce88d3c",
+      "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "signature": "qD2Ed/HMSlt42FfMnz9NyGOjGHOz/l5pTxPF1mpu863tA9yiTUPnMxJ/qGRHxGOT3hbhES64MX+233iDOXHZCw==",
+      "version": "dat-acceptance/0.1"
+    }
+  ],
+  "expect": [
+    "INDETERMINATE",
+    "revocation_unknown"
+  ],
+  "grants": [
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": null
+      },
+      "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:92cec03e6ce88d3c",
+      "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+      "human_summary": "Revocable.",
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": {
+        "type": "status_list",
+        "uri": "https://example.com/status/1"
+      },
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {},
+        "stateless": {
+          "amount_cents_per_action_max": 5000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ]
+        }
+      },
+      "signature": "eW8rF53S5Fidc++3EfRQVQx/LTkWJVuoZRZ3tR5IgDJXvCsn/6xAfpb5we9uW3zx4oHsvWOvIhQ4tySbMg6cBg==",
+      "version": "dat/0.1"
+    }
+  ],
+  "kind": "accepted_chain",
+  "name": "accepted_chain_underlying_indeterminate_unchanged",
+  "receipt": {
+    "action": {
+      "amount": {
+        "cents": 2500,
+        "currency": "USD"
+      },
+      "category": "purchase",
+      "counterparty_label": "domain:amctheatres.com",
+      "human_summary": "2 tickets",
+      "outcome": "completed"
+    },
+    "authority_chain": [
+      "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:92cec03e6ce88d3c"
+    ],
+    "issued_at": "2026-04-10T19:00:00Z",
+    "issuer_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH"
+  }
+}

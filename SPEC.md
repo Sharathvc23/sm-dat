@@ -138,11 +138,18 @@ missing any of these is malformed and MUST verify as `VIOLATED(malformed)`.
 - **`signature`** — Ed25519 over the JCS-canonical envelope with `signature` removed, by
   `grantor_did`'s key (§8).
 - **`extensions`** — OPTIONAL object, part of the signed envelope, for optional profiles. Its keys
-  have the form `<namespace>.<field>`. This version defines one key,
-  `stellarminds.ai.hybrid_signatures`: the optional post-quantum signatures of §8.1. A verifier
+  have the form `<namespace>.<field>`. This version defines two keys:
+  `stellarminds.ai.hybrid_signatures`, the optional post-quantum signatures of §8.1, and
+  `stellarminds.ai.renewal`, the optional renewal terms of §7.1. A verifier
   MUST ignore keys it does not know (they are still covered by `signature`). An `extensions`
   member that is not an object carries no extension. `extensions` is new in this revision; see
-  §8.1.2 for what verifiers that predate it do with it.
+  §8.1.2 and §7.1 for what verifiers that predate a key do with it.
+- **No unsigned member.** The canonical form (§8) is the one ARP receipts use, and it leaves
+  `evidence.witness_signatures` out of the signed bytes and of the grant's digest, because a
+  receipt is co-signed after it is signed. A grant is never co-signed that way. A grant with an
+  `evidence` object that has a `witness_signatures` member is `VIOLATED(malformed)`: otherwise
+  anyone could attach content there that no signature covers and the grant would still verify
+  under the same digest.
 
 > **Grantor control is a precondition the library cannot enforce.** A valid signature proves only
 > that whoever holds `grantor_did`'s key signed the grant — *not* that `grantor_did` is the human
@@ -277,7 +284,10 @@ Checks run in order; the first non-SATISFIED result short-circuits and is return
    the action's `issued_at` MUST be RFC 3339 `date-time` syntax (§5.6: `T`, seconds, optional
    fraction, `Z` or `±hh:mm`; ISO 8601 forms such as `20260410T190000Z` or week dates are not RFC
    3339) **with a UTC offset** (a naive timestamp would be
-   read in the verifier's local zone, making the verdict depend on where it runs). A timestamp
+   read in the verifier's local zone, making the verdict depend on where it runs). Hours are
+   `00`–`23`, minutes and seconds `00`–`59`, in the time and in the offset: hour `24` and a leap
+   second (`:60`) are not accepted, whatever the runtime's own date parser does with them.
+   Instants are compared to the microsecond; digits of a fraction past the sixth are ignored. A timestamp
    that does not parse is `VIOLATED(malformed)` with the field named in `detail` — a verdict,
    never an exception escaping the decision procedure. The same holds for a value of the wrong
    type anywhere in the grant, the action or the receipt (a cap that is not a number, an
@@ -301,11 +311,16 @@ Checks run in order; the first non-SATISFIED result short-circuits and is return
    `grantee_did` ⇒ `VIOLATED(grantee_mismatch)`.
 4. **Temporal** — `not_before ≤ issued_at ≤ not_after`, else
    `VIOLATED(not_yet_valid | expired)`.
+4a. **Renewal** (§7.1) — if the grant carries renewal terms: terms that are not well formed ⇒
+    `VIOLATED(renewal_terms_malformed)`; no renewal the verifier holds keeps the grant standing
+    at `issued_at` ⇒ `INDETERMINATE(renewal_unknown)`. A grant without terms is not affected.
 5. **Revocation** — if `revocation` is present:
    - with a `revocation_checker`: if `grant_id` is revoked as of `issued_at` ⇒
      `VIOLATED(revoked)`.
    - without a checker, or the checker cannot produce a list fresher than
-     `max_revocation_age_seconds` ⇒ `INDETERMINATE(revocation_unknown)`.
+     `max_revocation_age_seconds`, or the checker fails (it raises: its list could not be
+     fetched, its store is down) ⇒ `INDETERMINATE(revocation_unknown)`. A checker that fails has
+     not answered. That is never a refusal and never a property of the grant.
    If `revocation` is absent and `require_revocation_source` is set ⇒
    `VIOLATED(no_revocation_source)`; otherwise an undeclared source is not checked.
 6. **Category** — `action.category ∈ scope.action_categories`, else
@@ -445,6 +460,8 @@ Given an `authority_chain` entry `gid` (the **leaf**) and the `grants` map, a ve
       as dangerous as one presented as the entry grant. The parent's post-quantum container is
       then checked under the same policy, resolver, binding store and switches as the leaf, with
       the parent's own `grantor_did` as the grantor (§8.1.5) ⇒ `VIOLATED(pq_signature)`.
+   5a. **Nothing is delegated from an initial bind** — parent has `initial_bind: true` ⇒
+      `VIOLATED(initial_bind_authorizes_nothing)`, whatever scope it was signed with (§3.0).
    6. **Continuity** — `child.grantor_did ≠ parent.grantee_did` ⇒ `VIOLATED(chain_discontinuity)`
       (closes splicing an ancestor from an unrelated delegation relationship).
    7. **Attenuation** — `check_attenuation(child, parent)` (§6.1) ⇒ `VIOLATED(attenuation_breach)`.
@@ -452,8 +469,12 @@ Given an `authority_chain` entry `gid` (the **leaf**) and the `grants` map, a ve
       `VIOLATED(ancestor_not_yet_valid)`; `issued_at > parent.not_after` ⇒
       `VIOLATED(ancestor_expired)`. An ancestor outside its window had no authority to delegate
       at that moment, however well the child narrows.
+   8a. **Ancestor renewal** — same gate as §5.1 step 4a, on the parent: malformed terms ⇒
+      `VIOLATED(renewal_terms_malformed)`; not kept standing at `issued_at` by a renewal from
+      the **parent's own grantor** ⇒ `INDETERMINATE(renewal_unknown)`. A grant that has run out
+      lends nothing to the grants below it, and a delegate cannot renew the grant above it.
    9. **Ancestor revocation** — same gate as §5.1 step 5, on the parent's `grant_id`: declared
-      source + no checker, or checker cannot resolve ⇒ `INDETERMINATE(revocation_unknown)`;
+      source + no checker, or checker cannot resolve or fails ⇒ `INDETERMINATE(revocation_unknown)`;
       revoked as of `issued_at` ⇒ `VIOLATED(ancestor_revoked)`; no declared source and
       `require_revocation_source` ⇒ `VIOLATED(no_revocation_source)`. A revoked parent cannot
       lend authority to a child.
@@ -474,7 +495,7 @@ A chain is only as trustworthy as its weakest link: attenuation-only checking (n
 says nothing about whether an ancestor is real, belongs to this delegation relationship, was
 valid at the time, or had already been revoked.
 
-### 6.3 Grantee acceptance (optional)
+### 6.3 Grantee acceptance and withdrawal (optional)
 
 A DAT carries one signature, the grantor's. The grantee is only named in it. That is enough when
 both keys belong to one owner (a principal and its own agent). When the grantee belongs to
@@ -511,10 +532,17 @@ digest are what they were, and a `dat/0.1` verifier that never asks for an accep
 before. The acceptance travels next to the grant, by whatever means the grant travels. It is not
 a secret; anyone may hold a copy.
 
-**Before signing**, the grantee MUST check that the grant verifies (§5.1 steps 1–2) and that it
-is the `grantee_did`. Whether the terms are ones it wants is its own decision. `accept_grant`
-refuses (`AcceptanceRefused`, carrying the verdict) a grant that does not verify or that names
-another grantee.
+**Before signing**, the grantee MUST check that the grant verifies (§5.1 steps 1–2), that it
+is the `grantee_did`, and that the grantor is someone else (§5.1 step 1a). `accept_grant`
+refuses (`AcceptanceRefused`, carrying the verdict) a grant that fails one of these. It checks
+nothing else: the grant may be expired, revoked or from a grantor the grantee has no reason to
+trust, and whether the terms are ones it wants is its own decision.
+
+A key holder MUST sign only an object it has built or checked itself. Every object in this
+specification is signed over its bare JCS bytes, and what keeps an acceptance from being taken
+for a grant, a receipt or a co-signature is the shape each verifier requires (an acceptance has
+exactly its six members and its own `version`). A signer that signs whatever it is handed
+defeats that for its own key.
 
 **Verifying one acceptance against one grant** (`verify_acceptance(acceptance, grant, at=None)`),
 in order, first failure wins:
@@ -528,29 +556,94 @@ in order, first failure wins:
    `grantee_did` is the grant's `grantee_did`. Else `VIOLATED(acceptance_grant_mismatch)`.
 4. The signature verifies under `grantee_did`. Else `VIOLATED(acceptance_bad_signature)`.
 5. If the caller gave an instant `at`: `accepted_at` is not later than `at`, compared as
-   instants. Else `VIOLATED(acceptance_not_yet)`. (An `at` that is not RFC 3339 with an offset
-   is `VIOLATED(malformed)`.)
+   instants. Else `VIOLATED(acceptance_not_yet)`. An `at` that is not RFC 3339 with an offset
+   is `VIOLATED(acceptance_instant_malformed)`. Without `at` no instant is compared: the answer
+   is only whether the acceptance is genuine.
 
 Otherwise `SATISFIED(ok)`. The check never raises on a malformed acceptance or grant.
 
+**Withdrawal.** A **withdrawal** is the grantee's signed statement that from an instant on it
+does not act under one exact grant. It is how a grantee ends a grant from its side, and how it
+declines one on the record. It is a separate object, like an acceptance:
+
+```json
+{
+  "version": "dat-withdrawal/0.1",
+  "grant_id": "dat:did:key:z6Mki...:movies-budget-grant-q2",
+  "grant_digest": "sha256:9f2c...",
+  "grantee_did": "did:key:z6Mktw...",
+  "withdrawn_at": "2026-04-05T00:00:00Z",
+  "reason": "ended",
+  "signature": "Qm9k..."
+}
+```
+
+All seven members are REQUIRED, all are strings, and there are no others. `version` is
+`dat-withdrawal/0.1`. `grant_id`, `grant_digest`, `grantee_did` and `signature` are as in an
+acceptance. `withdrawn_at` is RFC 3339 with an offset. `reason` is one of:
+
+| `reason` | The grantee says |
+|----------|------------------|
+| `declined` | it does not take the grant up |
+| `ended` | it stops acting under a grant it had accepted |
+| `key_compromise` | its key may be in other hands |
+| `superseded` | a newer grant replaces this one |
+| `terms_disputed` | it does not accept how the grant is being used or read |
+
+A verifier treats all five alike; the reason is for whoever reads the record.
+
+`verify_withdrawal(withdrawal, grant)` runs the same steps as for an acceptance: the grant
+verifies (else its verdict); shape, including a known `reason` (else
+`VIOLATED(withdrawal_malformed)`); it names this grant, by id and digest, and its grantee (else
+`VIOLATED(withdrawal_grant_mismatch)`); the signature verifies under `grantee_did` (else
+`VIOLATED(withdrawal_bad_signature)`). Before signing one, the grantee checks what it checks
+before accepting (`withdraw_from_grant` refuses the same grants).
+
+- **Only the grantee can withdraw.** A withdrawal by the grantor or by anyone else does not
+  count. The grantor ends a grant through revocation (§7) or by not renewing it (§7.1).
+- **A withdrawal is final for that grant.** Nothing undoes it, and accepting the same grant
+  again afterwards does not. To resume, the grantor issues a new grant.
+- **It does not reach back.** An action taken before `withdrawn_at` stays authorized.
+- **It needs no earlier acceptance.** Withdrawing from a grant never accepted is how a grantee
+  declines it.
+- **It ends what was delegated onward.** If the grantee had delegated to others under the
+  grant, a chain through it no longer passes the check below from `withdrawn_at` on.
+
 **Requiring acceptance on a chain**
-(`verify_authority_chain_accepted(receipt, grants, acceptances, ...)`). `acceptances` maps
-`grant_id` to the one acceptance the verifier holds for it.
+(`verify_authority_chain_accepted(receipt, grants, acceptances, withdrawals=None, ...)`).
+`acceptances` and `withdrawals` are the objects the verifier holds, for any grants: a list, a
+map whose values are objects or lists of objects, or one object. How they are filed carries no
+meaning. The reference implementation refuses text and a one-shot iterator (a generator) with a
+`TypeError`: an iterator used for a second verification is empty there, and a withdrawal that
+goes unseen is a grant that wrongly stands. Each
+object names its grant, and that is what is checked. An object **counts** for a grant when the
+single-object check above (without `at`) is `SATISFIED` for that grant.
 
 1. Run §5.3 with the §6.2 walk, unchanged. If the result is not `SATISFIED`, return it as it is.
    Acceptance never turns a refusal or an `INDETERMINATE` into anything else, and a verifier
    MUST NOT look at acceptances to excuse one.
 2. For every `authority_chain` entry, for every grant on its walked path from leaf to root,
-   except initial-bind grants (§3.0, which authorize nothing):
-   - no acceptance is held for the grant ⇒ `INDETERMINATE(acceptance_unknown)`. One may exist
-     that this verifier was not given, so this is missing data, not a refusal (§5.2);
-   - the acceptance held does not verify against that grant at `at` = the receipt's
-     `issued_at` ⇒ the `VIOLATED` verdict of the list above.
-3. Otherwise the chain's own `SATISFIED` verdict.
+   except initial-bind grants (§3.0, which authorize nothing), with `t` the receipt's
+   `issued_at`:
+   - a held withdrawal counts and its `withdrawn_at ≤ t` ⇒ `VIOLATED(acceptance_withdrawn)`;
+   - otherwise, a held acceptance counts and its `accepted_at ≤ t` ⇒ the grant is accepted;
+   - otherwise ⇒ `INDETERMINATE(acceptance_unknown)`. An acceptance may exist that this
+     verifier was not given, so this is missing data, not a refusal (§5.2). That holds when the
+     only acceptance held was made after `t` (the grantee may have accepted before as well;
+     accepting again is allowed) and when what is held does not count.
+3. As in §5.3, `VIOLATED` on any grant outranks `INDETERMINATE` on another: the first
+   withdrawal found, in `authority_chain` order and leaf first, is returned; otherwise the first
+   grant without an acceptance; otherwise the chain's own `SATISFIED` verdict.
 
-The first grant that falls short decides, in `authority_chain` order and leaf first. Whether a
-relying party requires acceptance at all is its policy: `verify_authority_chain` does not, and
-its verdicts are unchanged.
+**Objects that do not count are passed over.** A forged, altered or misfiled acceptance or
+withdrawal has no effect: it cannot stand in for an acceptance, cannot end a grant, and cannot
+hide a genuine object that is also held. Whoever can hand a verifier junk can therefore change
+no verdict with it. Only two things move the answer: a genuine acceptance (towards
+`SATISFIED`) and a genuine withdrawal (to `VIOLATED`).
+
+Whether a relying party requires acceptance at all is its policy: `verify_authority_chain` does
+not, and its verdicts are unchanged. A withdrawal is honoured only by this check. With
+`pq_pin_new` (§8.1.6) a pin is written only if the final verdict of this check is `SATISFIED`.
 
 **What an acceptance adds.** On a chain that verifies, each grantee has already signed something
 that names its grant: the actor signed the receipt, and each intermediate signed the child grant.
@@ -565,19 +658,20 @@ that both sides agreed on the same terms beforehand.
 - `accepted_at` is the grantee's own claim, like every timestamp here. A grantee can write an
   earlier time than the true one. Evidence of when an acceptance existed comes from outside it
   (for example an ARP receipt or a log entry that commits to it).
-- An acceptance cannot be withdrawn, renewed or made conditional in this revision. A grantee
-  that wants out stops acting; the grant ends through its `not_after` or through revocation
-  (§7). A grantor that wants the grantee to be able to end it MAY name `grantee` in
-  `revocation.revocable_by`; who may sign a revocation list is still the revocation checker's
-  to enforce (§7).
-- It carries no post-quantum signature. The policy of §8.1 applies to the grant that an
-  acceptance is checked against, not to the acceptance's own signature.
+- `withdrawn_at` is the grantee's claim in the same way. A grantee can write an earlier time
+  than the true one, which only ends its own authority sooner.
+- A verifier that does not hold a withdrawal cannot honour it. As with revocation, the party
+  that wants a grant ended has to get the withdrawal to the verifiers that matter. A grant that
+  must end without anything being delivered uses renewal (§7.1).
+- An acceptance cannot be made conditional, and neither object expires.
+- Neither carries a post-quantum signature. The policy of §8.1 applies to the grant an
+  acceptance or withdrawal is checked against, not to their own signatures.
 - It says nothing about the grant's scope, window or revocation: those are §5 and §6.2, which
   run first.
 
-The signed bytes of an acceptance cannot be taken for a grant or a receipt: a grant requires
-`version: dat/0.1` and members an acceptance does not have, and the acceptance check requires
-exactly its six.
+A verifier cannot take the signed bytes of an acceptance or a withdrawal for a grant, a renewal
+or a receipt, or the other way round: a grant requires `version: dat/0.1` and members the others
+do not have, and each of the other checks requires exactly its own members and `version`.
 
 ---
 
@@ -600,6 +694,115 @@ injected, and `StaticRevocationList` takes entries the caller already fetched an
 post-quantum policy of §8.1 therefore does not reach a revocation list; authenticating the list
 (and any post-quantum signature on it) is the checker's job until signed lists are specified.
 
+### 7.1 Renewal (optional)
+
+Revocation needs the bad news to arrive: a verifier that never hears of a revocation goes on
+accepting until `not_after`. Renewal turns that around. A grant MAY say that it stands only
+while its grantor keeps renewing it. If the grantor stops (it no longer trusts the grantee, or
+it is gone), the grant runs out by itself and nothing has to be delivered to anyone.
+
+**Terms.** A grant opts in with one member of its signed `extensions` object (§3.2):
+
+```json
+"extensions": {
+  "stellarminds.ai.renewal": {"v": 1, "interval_seconds": 86400, "grace_seconds": 3600}
+}
+```
+
+The terms object has exactly these three members. `v` is the integer `1`. `interval_seconds`
+is an integer from 1 to 10^9 and `grace_seconds` an integer from 0 to 10^9 (JSON numbers
+without a fraction; `true` is not `1`). Anything else under this key, including `null`, is
+**malformed terms**, and a grant with malformed terms authorizes nothing:
+`VIOLATED(renewal_terms_malformed)`. The grantor asked for something the verifier cannot read,
+and carrying on as if it had not would grant more than was given. The terms are part of the
+signed envelope, so nobody but the grantor can add, change or remove them.
+
+**A renewal** is a separate object signed by the grantor:
+
+```json
+{
+  "version": "dat-renewal/0.1",
+  "grant_id": "dat:did:key:z6Mki...:movies-budget-grant-q2",
+  "grant_digest": "sha256:9f2c...",
+  "grantor_did": "did:key:z6Mki...",
+  "renewed_at": "2026-04-01T23:00:00Z",
+  "valid_until": "2026-04-02T23:00:00Z",
+  "signature": "c2Vl..."
+}
+```
+
+All seven members are REQUIRED, all are strings, and there are no others. `grant_id` and
+`grant_digest` name the grant as in an acceptance (§6.3). `grantor_did` is the grant's
+`grantor_did`. `renewed_at` and `valid_until` are RFC 3339 with an offset. `signature` is as in
+§8, by the **grantor's** key.
+
+A renewal **counts** for a grant (`verify_renewal(renewal, grant)`), in order, first failure
+wins:
+
+1. The grant's structure and signatures verify (§5.1 steps 1–2), else that verdict.
+2. The grant carries renewal terms, else `VIOLATED(renewal_not_required)`; and they are well
+   formed, else `VIOLATED(renewal_terms_malformed)`.
+3. The renewal is an object with exactly the seven members, all strings; `version` is
+   `dat-renewal/0.1`; both timestamps are RFC 3339 with an offset. Else
+   `VIOLATED(renewal_malformed)`.
+4. `grant_id` and `grant_digest` are the grant's and `grantor_did` is the grant's
+   `grantor_did`. Else `VIOLATED(renewal_grant_mismatch)`.
+5. `renewed_at < valid_until ≤ renewed_at + interval_seconds`. Else
+   `VIOLATED(renewal_exceeds_interval)`. One renewal reaches at most one interval, so a grantor
+   that wants out waits at most one interval plus the grace period.
+6. The signature verifies under `grantor_did`. Else `VIOLATED(renewal_bad_signature)`.
+
+**Whether the grant stands at the action's time `t`** (§5.1 step 4a; §6.2 step 8a for every
+ancestor). Let `deadline` be the later of
+
+- `not_before + interval_seconds`, the first deadline, which needs no renewal; and
+- the latest `valid_until` among the renewals the verifier holds that count for this grant and
+  have `renewed_at ≤ t`.
+
+The grant stands at `t` iff `t ≤ deadline + grace_seconds`. If it does not,
+the result is `INDETERMINATE(renewal_unknown)`: the grantor may have renewed and this verifier
+not been given the renewal, so this is missing data (§5.2), never `VIOLATED`. Callers that must
+fail closed treat it as they treat every `INDETERMINATE`.
+
+- **A renewal does not reach back.** One with `renewed_at > t` is not used for `t`. After a
+  gap, a new renewal makes the grant stand again from its `renewed_at` on; the gap stays
+  uncovered.
+- **Renewals that do not count are passed over.** A forged renewal, one for another grant, one
+  for an earlier version of the grant under the same `grant_id`, or one that reaches too far
+  has no effect: it neither extends the grant nor ends it.
+- **Renewal never outlasts the window.** `not_after` is checked first (step 4). A renewal
+  whose `valid_until` is later than `not_after` counts, and the grant still expires.
+- **Each grant has its own.** In a chain, every grant with terms needs a renewal signed by its
+  own grantor. A delegate cannot renew the grant above it, and a child without terms still
+  ends when an ancestor with terms runs out.
+- **Order of checks.** Renewal is decided after the window and before revocation: a grant that
+  has run out is reported as that, and the revocation checker is not asked.
+
+A verifier passes the renewals it holds as `renewals=` to `verify_grant`,
+`verify_authority_chain`, `verify_authority_chain_trace` and `make_dat_verifier`: a list, a
+map whose values are renewals, or one renewal. One collection serves every grant, since each
+renewal names its grant. Text and a one-shot iterator (a generator) are refused with a
+`TypeError`, as for acceptances and withdrawals (§6.3). `grant_stands_until(grant, renewals, at=...)` gives the instant up to which the held
+renewals keep a grant standing (never past `not_after`), which is when the grantor has to have
+renewed by.
+
+**What renewal does not do.**
+
+- `renewed_at` and `valid_until` are the grantor's own claims. A grantor can sign renewals
+  ahead of time, or one dated in the past. Both are within its authority over its own grant.
+  What it cannot do is make one renewal reach further than one interval.
+- The action's time `t` is the agent's claim, as for the window (obligation O4, §5.4). A lapsed grant is no
+  easier to backdate into than an expired one, and no harder.
+- A renewal carries no post-quantum signature. Under `pq-required`, the policy of §8.1 covers
+  the grant; someone who could forge the grantor's Ed25519 signature could forge a renewal,
+  and so keep alive, up to `not_after`, a grant the grantor stopped renewing.
+- **Verifiers older than this revision ignore the terms.** `stellarminds.ai.renewal` is an
+  extension key, and a verifier that predates it (sm-dat ≤ 0.4.2) treats a grant with terms as
+  an ordinary grant that stands until `not_after`. A grantor that relies on renewal SHOULD keep
+  `not_after` no further out than it could live with on such a verifier, and upgrade verifiers
+  before issuing. The conformance corpus of §12 holds no grant with terms, so its verdicts are
+  the same for both.
+
 ---
 
 ## 8. Canonicalization and signature
@@ -614,13 +817,20 @@ Identical to ARP, by reuse of `sm_arp`:
    A grantor key that encodes a small-order point (one of the 14 encodings of the eight points of
    order 1, 2, 4 or 8) or whose y-coordinate is not below 2^255 − 19 (RFC 8032 §5.1.3) MUST be
    refused: it identifies nobody, and one constant signature verifies every message under a
-   small-order key. The signature MUST be canonical base64 (no characters outside the alphabet, padding
-   present).
+   small-order key. The signature MUST be the canonical base64 spelling of its 64 bytes: no
+   characters outside the alphabet, padding present, and the unused bits of the last character
+   before the padding zero. A 64-byte value has 16 base64 texts that a lenient decoder reads as
+   the same bytes. The digest of a grant (§6.3, §9.1) covers the signature text, so a verifier
+   that accepted more than one would let anyone, with no key, produce a second digest for one
+   signed grant; an acceptance, a renewal or a receipt's commitment could then be made to miss
+   it. Any other spelling is `VIOLATED(bad_signature)`. (sm-dat ≤ 0.4.2 checked alphabet and
+   padding only.)
    (Earlier revisions of this section said "multibase"; the reference implementation and every
    vector have always used base64.)
 
 A DAT and an ARP receipt are byte-compatible in their crypto envelope; a conformant `sm-dat`
-verifier and the ARP signing path MUST agree on the canonical bytes.
+verifier and the ARP signing path MUST agree on the canonical bytes. An acceptance, a withdrawal
+(§6.3) and a renewal (§7.1) are signed the same way, each by the key its own section names.
 
 ### 8.1 Post-quantum signatures (optional)
 
@@ -972,10 +1182,10 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 |---------|------|
 | `build_grant(...)` | Construct an unsigned envelope (validates structure). |
 | `sign_grant(grantor, grant, *, pq_signer=None, include_pq_pub=True)` | JCS-canonicalize + Ed25519-sign by the grantor. With `pq_signer` (an ML-DSA signer, or several, from the `pq` extra) the grant is hybrid (§8.1.3); without it the output is byte-for-byte what it always was. |
-| `verify_grant(grant, action, issued_at, *, agent_did, receipt_id="", ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | The §5 decision procedure → `Verdict`. `agent_did` is required (0.3.0). |
-| `verify_authority_chain(receipt, grants, *, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §5.3 multi-grant aggregation over a completed receipt, with the §6.2 chain walk per entry. Supersedes ARP's thinner same-named check for DAT-envelope grants (§9.1). |
+| `verify_grant(grant, action, issued_at, *, agent_did, receipt_id="", ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | The §5 decision procedure → `Verdict`. `agent_did` is required (0.3.0). `renewals` is the renewals the verifier holds (§7.1). |
+| `verify_authority_chain(receipt, grants, *, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | §5.3 multi-grant aggregation over a completed receipt, with the §6.2 chain walk per entry. Supersedes ARP's thinner same-named check for DAT-envelope grants (§9.1). |
 | `verify_authority_chain_trace(receipt, grants, ...)` | §5.3a: same aggregate plus the per-node `chains` trace. Same keyword options. |
-| `make_dat_verifier(*, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None)` | §9: the `dat_verifier` callback for `sm_arp.verify_authority_chain`. Binds `grantor_did` to the receipt's `principal_did` before anything else. A DAT or receipt that is not an object, or a receipt without `action`, is a failure (`violated:malformed`), never an exception. |
+| `make_dat_verifier(*, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | §9: the `dat_verifier` callback for `sm_arp.verify_authority_chain`. Binds `grantor_did` to the receipt's `principal_did` before anything else. A DAT or receipt that is not an object, or a receipt without `action`, is a failure (`violated:malformed`), never an exception. |
 | `parse_rfc3339(ts)` | The verifier's timestamp parser: aware UTC datetime, or `None` for anything that is not an RFC 3339 string with an offset. Never raises. |
 | `LedgerContext` | Holds prior receipts and sums by `grant_id` + window. `from_receipts(receipts, grant_id)` filters in memory — the ARP store (`ReceiptLog`/`AgencyLog`) only `append`s today, so a future upstream `ReceiptLog.by_grant(grant_id, window)` would slot in here without changing callers. |
 | `verify_grant_signature(grant)` | Just the JCS/Ed25519 signature check (a `verify_grant` stage, exposed alone). Ed25519 only: it ignores the post-quantum container. |
@@ -985,10 +1195,16 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 | `check_attenuation(child, parent)` | §6.1: a child grant may only narrow — every scope dimension, both window ends, currency, predicate and `max_depth`. |
 | `StaticRevocationList(entries, *, fetched_at, max_age_seconds=86400)` | A revocation checker over a fetched list: revoked / known-live / **stale ⇒ None (INDETERMINATE)**. |
 | `build_initial_bind(...)` | §3.3: the principal↔agent binding grant — authorizes nothing by itself. |
-| `accept_grant(grantee, grant, *, accepted_at=None, pq_policy=...)` | §6.3: the grantee checks the grant and signs an acceptance of it. Raises `AcceptanceRefused` (with the verdict) for a grant that does not verify or names another grantee. |
+| `accept_grant(grantee, grant, *, accepted_at=None, pq_policy=...)` | §6.3: the grantee checks the grant and signs an acceptance of it. Raises `AcceptanceRefused` (with the verdict) for a grant that does not verify, names another grantee, or is a grant to oneself. |
 | `verify_acceptance(acceptance, grant, *, at=None, pq_policy=...)` | §6.3: is this the grantee's acceptance of exactly this grant, made no later than `at`? → `Verdict`. |
-| `verify_authority_chain_accepted(receipt, grants, acceptances, ...)` | §6.3: `verify_authority_chain`, and every grant on a walked path has a verifying acceptance made no later than the action. Missing ⇒ `INDETERMINATE(acceptance_unknown)`. Same keyword options as `verify_authority_chain`. |
-| `grant_digest(grant)` | The `sha256:` digest an acceptance commits to: `sm_arp.dat_digest` over the whole signed grant. |
+| `withdraw_from_grant(grantee, grant, *, reason, withdrawn_at=None, pq_policy=...)` | §6.3: the grantee signs that from `withdrawn_at` on it does not act under this grant. `reason` is one of `WITHDRAWAL_REASONS`. Refuses what `accept_grant` refuses. |
+| `verify_withdrawal(withdrawal, grant, *, pq_policy=...)` | §6.3: is this the grantee's withdrawal from exactly this grant? → `Verdict`. |
+| `verify_authority_chain_accepted(receipt, grants, acceptances, *, withdrawals=None, ...)` | §6.3: `verify_authority_chain`, and every grant on a walked path was accepted no later than the action and not withdrawn from by then. Withdrawn ⇒ `VIOLATED(acceptance_withdrawn)`; no acceptance that counts ⇒ `INDETERMINATE(acceptance_unknown)`. Same keyword options as `verify_authority_chain`. |
+| `grant_digest(grant)` | The `sha256:` digest an acceptance, a withdrawal and a renewal commit to: `sm_arp.dat_digest` over the whole signed grant. |
+| `renewal_terms(interval_seconds, grace_seconds=0)` | §7.1: the terms to put in a grant, `build_grant(..., renewal=renewal_terms(86400))`. |
+| `renew_grant(grantor, grant, *, renewed_at=None, valid_until=None, pq_policy=...)` | §7.1: the grantor signs a renewal. `valid_until` defaults to one interval after `renewed_at`, and never past `not_after`. Raises `RenewalRefused` (with the verdict) for a grant that does not verify, has another grantor, or has no well-formed terms. |
+| `verify_renewal(renewal, grant, *, pq_policy=...)` | §7.1: does this renewal count for this grant? → `Verdict`. |
+| `grant_stands_until(grant, renewals, *, at, pq_policy=...)` | §7.1: the last instant the held renewals signed by `at` keep the grant standing, never past `not_after`; `None` if no instant can be named. |
 | `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool — plus the signature report of §8.1.4 (`classical_ok`, `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`, `pq_grants`, and the `pq_verified` property: `True` verified under a key the verifier vouches for, `False` failed, `None` not checked or verified only under an inline key). The report fields do not take part in equality. |
 
 Every verify entry point above (`verify_grant`, `verify_authority_chain`,
@@ -1002,7 +1218,8 @@ profile), `pq_trust_inline_pub` and, except on `make_dat_verifier` (which never 
 attribute (`__sm_pq_issuer_aware__`). `is_issuer_aware(resolver)` tells whether a resolver carries it.
 
 *Not in 0.1:* a `GrantStore` (persistent grant/revocation-list store for grantors) is
-roadmap — grants and revocation lists are plain dicts/lists you persist yourself today.
+roadmap — grants, revocation lists, acceptances, withdrawals and renewals are plain
+dicts/lists you persist yourself today.
 
 Dependencies: `sm-arp` (identity, canonicalization, signature, Agency Log), an RFC 8785
 canonicalization library and a cryptography library. No transport, no framework. Optional: the `pq` extra installs `sm-signing[pq]`
@@ -1041,7 +1258,11 @@ reference verifier. Minimum coverage for `0.1`:
   `not_after`) ⇒ malformed, as verdicts;
 - multi-grant aggregation: all-satisfied, one-violated, one-indeterminate;
 - malformed envelopes; bad signature; grantee mismatch;
-- non-null predicate on a non-predicate verifier ⇒ INDETERMINATE.
+- non-null predicate on a non-predicate verifier ⇒ INDETERMINATE;
+- since 0.5.0: a signature in a non-canonical base64 spelling, on a grant and on an ancestor
+  ⇒ bad_signature; an `evidence.witness_signatures` member ⇒ malformed; a child of an
+  initial-bind grant that was signed with a scope ⇒ initial_bind_authorizes_nothing; hour `24`
+  in a timestamp ⇒ malformed.
 
 The negative and INDETERMINATE cases are the point — they are where an over-eager verifier
 silently grants authority it cannot justify.
@@ -1074,29 +1295,70 @@ ML-DSA signing is randomized, so these files are not reproducible byte for byte:
 `vectors/_generate_pq.py` writes only missing files (`--force` re-signs all of them), and tests
 read the committed files.
 
-### 12.2 Grantee acceptance corpus
+### 12.2 Grantee acceptance and withdrawal corpus
 
-Acceptance (§6.3) has its own corpus, `vectors/dat/0.1-acceptance/`, so that the `dat/0.1` corpus
-stays byte-identical and a verifier that does not implement acceptance is not asked to run it.
-Two shapes, each with `expect: [status, reason]`:
+Acceptance and withdrawal (§6.3) have their own corpus, `vectors/dat/0.1-acceptance/`, so that
+the `dat/0.1` corpus stays byte-identical and a verifier that does not implement them is not
+asked to run it. Three shapes, each with `expect: [status, reason]`:
 
 - `kind: "acceptance"` — `{grant, acceptance, at}`: the verdict of checking one acceptance
   against one grant at the instant `at` (`null` for no instant).
-- `kind: "accepted_chain"` — `{receipt, grants, acceptances}`: the verdict of the chain check
-  that requires acceptance.
+- `kind: "withdrawal"` — `{grant, withdrawal}`: the verdict of checking one withdrawal against
+  one grant.
+- `kind: "accepted_chain"` — `{receipt, grants, acceptances, withdrawals?}`: the verdict of the
+  chain check that requires acceptance. `acceptances` is passed as written (a map or a list);
+  `withdrawals` is absent when none is held.
 
-Coverage: a valid acceptance, with and without an instant, and at the instant itself written
+Coverage. One acceptance: valid, with and without an instant, and at the instant itself written
 with another offset; signed by another key; made by a third party under its own name; of a grant
 re-signed with different terms under the same `grant_id`; of another grant; made after the
-instant; wrong `version`; an extra member; a missing member; `accepted_at` without an offset; a
-grant that does not verify; the signature in a non-canonical base64 spelling; an unreadable
-instant. Chains: every grant accepted; a single root grant; the leaf's or an
-ancestor's acceptance not held (`INDETERMINATE(acceptance_unknown)`); a forged leaf acceptance;
-accepted after the action; a chain that is `VIOLATED` without regard to acceptances, with and
-without them; an initial-bind grant, which needs none.
+instant; wrong `version`; an extra member; a missing member; a member that is not a string;
+`accepted_at` without an offset; a grant that does not verify; the signature in a non-canonical
+base64 spelling; an unreadable instant. One withdrawal: valid; signed by another key; by a third
+party; by the grantor; of another version of the grant; of another grant; wrong `version`;
+unknown `reason`; an extra and a missing member; `withdrawn_at` without an offset; a grant that
+does not verify; a non-canonical base64 spelling. Chains: every grant accepted; a single root
+grant; the leaf's or an ancestor's acceptance not held, forged, or made only after the action
+(all `INDETERMINATE(acceptance_unknown)`); nothing held; accepted twice, held as lists and as
+one list; filed under other keys; junk next to the genuine acceptances; one grantee's acceptance
+offered for another's grant; a receipt citing two grants, both accepted and one accepted; a
+chain that is `VIOLATED` or `INDETERMINATE` without regard to acceptances, returned unchanged;
+an initial-bind grant, which needs none. With withdrawals: the leaf or an ancestor withdrawn
+before the action or at its instant (`VIOLATED(acceptance_withdrawn)`); withdrawn after it
+(`SATISFIED`); declined without ever accepting; accepted again after withdrawing; a withdrawal
+signed by another key, by the grantor, or for another grant (all passed over); junk next to a
+genuine withdrawal; a withdrawal on one grant outranking a missing acceptance on another.
 
 Ed25519 signing is deterministic, so `vectors/_generate_acceptance.py` reproduces these files
 byte for byte, and CI checks that it does.
+
+### 12.3 Renewal corpus
+
+Renewal (§7.1) has its own corpus, `vectors/dat/0.1-renewal/`. No grant in the `dat/0.1` corpus
+carries renewal terms, so that corpus is unchanged and its verdicts are the same for a verifier
+with and without renewal. Three shapes, each with `expect: [status, reason]`:
+
+- `kind: "renewal"` — `{grant, renewal}`: does the renewal count for the grant.
+- `kind: "renewed_grant"` — `{grant, action, issued_at, agent_did, renewals}`: `verify_grant`
+  with the renewals held (`null` for none supplied).
+- `kind: "renewed_chain"` — `{receipt, grants, renewals}`: `verify_authority_chain` with the
+  renewals held.
+
+Coverage. Time: inside the first interval; at the first deadline; inside and at the end of the
+grace period, with an offset; past it with nothing held and with nothing supplied
+(`INDETERMINATE(renewal_unknown)`); renewed; inside the grace after a renewal; past it; renewed
+twice; a renewal signed after the action; a gap and the renewal that ends it; renewed but past
+`not_after` (`VIOLATED(expired)`). Renewals that are passed over: signed by another key; by the
+grantee; reaching past one interval; for another grant; junk next to a genuine one. Terms: none
+(an ordinary grant); ten malformed shapes (`VIOLATED(renewal_terms_malformed)`). One renewal:
+valid; forged; not by the grantor; for another grant; for another version of the grant under
+the same id; too long; `valid_until` not after `renewed_at`; wrong `version`; an extra and a
+missing member; a timestamp without an offset; a non-canonical base64 spelling; of a grant
+without terms (`renewal_not_required`); of a grant with malformed terms; of a grant that does
+not verify. Chains: the root inside its first interval, lapsed, renewed, "renewed" by the
+delegating agent; both links with terms and both renewed, and each one missing.
+
+`vectors/_generate_renewal.py` reproduces these files byte for byte, and CI checks that it does.
 
 ---
 
@@ -1105,8 +1367,9 @@ byte for byte, and CI checks that it does.
 Full predicate (CEL) annex + a reference evaluator (the injection seam ships in `0.1`;
 [`docs/predicate-annex.md`](docs/predicate-annex.md) is draft) · WebAuthn/passkey
 `authorization_ceremony` normalization · distributed/transparency-log revocation ·
-cross-currency grants · withdrawing, renewing and post-quantum signing of a grantee acceptance
-(§6.3) · normative freeze in lockstep with ARP v0.2.
+cross-currency grants · conditional acceptance, and post-quantum signatures on acceptances,
+withdrawals (§6.3) and renewals (§7.1) · a way for a grant to mark an extension as one a verifier
+must understand · normative freeze in lockstep with ARP v0.2.
 
 (The ARP-side `dat_grant_id` bridge is implemented in `sm-arp` — `dat_digest`,
 `dat_grant_payload`, and `verify_authority_chain(..., dats=, dat_verifier=)`; §9.1. The

@@ -1,0 +1,47 @@
+{
+  "expect": [
+    "VIOLATED",
+    "withdrawal_malformed"
+  ],
+  "grant": {
+    "authorization_ceremony": null,
+    "delegation": {
+      "max_depth": 4,
+      "parent_grant_id": null
+    },
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:5add7502ebf48582",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "human_summary": "Buy movie tickets, <=$50 each, AMC only.",
+    "issued_at": "2026-04-01T00:00:00Z",
+    "not_after": "2026-06-30T23:59:59Z",
+    "not_before": "2026-04-01T00:00:00Z",
+    "revocation": null,
+    "scope": {
+      "action_categories": [
+        "purchase"
+      ],
+      "predicate": null,
+      "stateful": {},
+      "stateless": {
+        "amount_cents_per_action_max": 5000,
+        "amount_currency": "USD",
+        "counterparty_allowlist": [
+          "domain:amctheatres.com"
+        ]
+      }
+    },
+    "signature": "qnQh52dFjZPTKmHgU1f5SpCvoZIl+Rlf6Ztyy1KY8pOquxb0Obo5+goJNXub0A8WVVK+CyHLlZwI8GueiDQVAQ==",
+    "version": "dat/0.1"
+  },
+  "kind": "withdrawal",
+  "name": "withdrawal_missing_member",
+  "withdrawal": {
+    "grant_digest": "sha256:33263f7fb3c20bfca5faec1a99b5c6c4baeeccc366608e62bccc8efe5bddca9a",
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:5add7502ebf48582",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "signature": "NbWtUpSjdj86iqVU+uo8PcrLayB/RedgOOPu7nI01xT5XY4K3xtq0WCm5Iuhr80cJrRau4QcJ1zgGXYG5yKHDQ==",
+    "version": "dat-withdrawal/0.1",
+    "withdrawn_at": "2026-04-05T00:00:00Z"
+  }
+}

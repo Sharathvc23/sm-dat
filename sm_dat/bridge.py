@@ -16,13 +16,13 @@ vouch for.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable
 
 from sm_arp import VerifyResult
 
 from .ledger import LedgerContext
 from .pq import PQKeyResolver, check_pq_args
-from .verify import SATISFIED, verify_grant
+from .verify import SATISFIED, _held_renewals, verify_grant
 
 if TYPE_CHECKING:
     from sm_signing import BindingStore
@@ -35,6 +35,7 @@ def make_dat_verifier(
     predicate_evaluator: Callable[[str, dict[str, Any], dict[str, Any]], bool] | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    renewals: Iterable[Any] | None = None,
     pq_policy: str = "auto",
     pq_key_resolver: PQKeyResolver | None = None,
     pq_binding_store: BindingStore | None = None,
@@ -44,7 +45,9 @@ def make_dat_verifier(
     ``sm_arp.verify_authority_chain``. Optional per-grant ledger contexts (keyed
     by ``grant_id``), a revocation checker, a predicate evaluator, and the
     ``require_revocation_source`` / ``trusted_grantors`` policy switches are
-    closed over and passed through to :func:`verify_grant`.
+    closed over and passed through to :func:`verify_grant`, as are the
+    ``renewals`` the verifier holds (SPEC §7.1; read once, when the callback is
+    built).
 
     **Grantor binding.** This bridge binds the DAT's ``grantor_did`` to the
     receipt's ``principal_did`` *before* anything else is evaluated — a DAT
@@ -81,6 +84,7 @@ def make_dat_verifier(
     """
     check_pq_args(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, False)
     ledgers = ledger_contexts or {}
+    held_renewals = _held_renewals(renewals)
 
     def _verify(dat: dict[str, Any], receipt: dict[str, Any]) -> VerifyResult:
         if not isinstance(dat, dict) or not isinstance(receipt, dict) or "action" not in receipt:
@@ -97,6 +101,7 @@ def make_dat_verifier(
             receipt_id=receipt.get("receipt_id") or "",
             ledger_context=ledgers.get(grant_id) if isinstance(grant_id, str) else None,
             revocation_checker=revocation_checker,
+            renewals=held_renewals,
             predicate_evaluator=predicate_evaluator,
             require_revocation_source=require_revocation_source,
             trusted_grantors=trusted_grantors,
