@@ -22,6 +22,14 @@ try:  # pragma: no cover - trivial branch, both sides asserted in tests
 except _PackageNotFoundError:  # running from a source tree, not installed
     __version__ = "0.0.0.dev0"
 
+from .acceptance import (
+    ACCEPTANCE_VERSION,
+    AcceptanceRefused,
+    accept_grant,
+    grant_digest,
+    verify_acceptance,
+    verify_authority_chain_accepted,
+)
 from .bridge import make_dat_verifier
 from .grant import (
     DAT_VERSION,
@@ -77,6 +85,13 @@ __all__ = [
     "GrantNode",
     "ChainTrace",
     "make_dat_verifier",
+    # grantee acceptance (SPEC §6.3)
+    "ACCEPTANCE_VERSION",
+    "AcceptanceRefused",
+    "accept_grant",
+    "grant_digest",
+    "verify_acceptance",
+    "verify_authority_chain_accepted",
     "check_attenuation",
     "parse_rfc3339",
     "LedgerContext",

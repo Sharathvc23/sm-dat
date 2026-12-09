@@ -78,6 +78,36 @@ authority to a child, however well the child narrows. (`SPEC.md` §6.2 has the a
 The ARP bridge (`make_dat_verifier`) additionally binds the grantor to the receipt's
 `principal_did` before evaluating anything.
 
+## Two owners: the grantee accepts (optional)
+
+A grant is signed by the one who gives it. When the grantee is someone else's agent, that is
+half of an agreement: nothing shows the grantee saw the grant, or which terms it saw. The
+grantee can sign an **acceptance** of the exact grant, by digest. It is a separate object; the
+grant does not change, and verifiers that never ask for acceptances behave as before.
+
+```python
+from sm_dat import accept_grant, verify_acceptance, verify_authority_chain_accepted
+
+acceptance = accept_grant(hired_agent, grant)      # refuses a grant that does not verify,
+                                                   # or one made out to someone else
+verify_acceptance(acceptance, grant, at="2026-04-10T19:00:00Z")      # -> Verdict
+
+# verify_authority_chain, and every grant the verdict rests on was accepted before the action
+v = verify_authority_chain_accepted(receipt, grants, {grant["grant_id"]: acceptance})
+```
+
+- An acceptance the verifier was not given is `INDETERMINATE(acceptance_unknown)`, not a
+  refusal. One that does not verify is `VIOLATED` (`acceptance_malformed`,
+  `acceptance_grant_mismatch`, `acceptance_bad_signature`, `acceptance_not_yet`).
+- A grantor that re-signs different terms under the same `grant_id` is caught: the acceptance
+  is for other bytes.
+- Acceptance never rescues a chain. A chain that is `VIOLATED` or `INDETERMINATE` stays so.
+- Not in this revision: withdrawing or renewing an acceptance, and a post-quantum signature
+  on it. `accepted_at` is the grantee's own claim.
+
+`SPEC.md` §6.3 has the rules; [`examples/grantee_acceptance.py`](./examples/grantee_acceptance.py)
+runs them.
+
 ## Post-quantum signatures (optional)
 
 A grant is long-lived, and a forged grant makes every action under it look authorized. A

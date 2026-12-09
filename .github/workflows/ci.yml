@@ -33,11 +33,13 @@ jobs:
           python examples/grant_and_verify.py
           python examples/budget_and_indeterminate.py
           python examples/arp_bridge.py
+          python examples/grantee_acceptance.py
           python examples/pq_hybrid_grant.py
       - name: Vectors are reproducible
         run: |
           python vectors/_generate.py
-          git diff --exit-code vectors/ || (echo "::error::vectors/ drifted from generator — re-run vectors/_generate.py and commit" && exit 1)
+          python vectors/_generate_acceptance.py
+          git diff --exit-code vectors/ || (echo "::error::vectors/ drifted from generator — re-run vectors/_generate.py and vectors/_generate_acceptance.py and commit" && exit 1)
       - name: Post-quantum vectors are all present
         # ML-DSA signing is randomized, so these are not regenerated: the
         # generator only writes missing files, and must find none.
@@ -67,6 +69,7 @@ jobs:
           python examples/grant_and_verify.py
           python examples/budget_and_indeterminate.py
           python examples/arp_bridge.py
+          python examples/grantee_acceptance.py
 
   released-verifier:
     # The last release, from PyPI, alone in its own virtual environment, must

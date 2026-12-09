@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.4.2] — unreleased
 
+### Added
+- **Grantee acceptance (SPEC §6.3, optional).** A grant carries the grantor's signature only.
+  When grantor and grantee have different owners, the grantee can now sign an acceptance of the
+  exact grant: `dat-acceptance/0.1`, a separate object naming the grant's id and the digest of
+  the whole signed grant. New API: `accept_grant`, `verify_acceptance`,
+  `verify_authority_chain_accepted`, `grant_digest`, `AcceptanceRefused`, `ACCEPTANCE_VERSION`.
+  `verify_authority_chain_accepted` runs `verify_authority_chain` unchanged and then requires a
+  verifying acceptance, made no later than the action, for every grant on a walked path
+  (initial-bind grants need none). New reasons: `INDETERMINATE(acceptance_unknown)` when no
+  acceptance is held, and `VIOLATED` with `acceptance_malformed`, `acceptance_grant_mismatch`,
+  `acceptance_bad_signature` or `acceptance_not_yet`. The envelope, `verify_grant` and
+  `verify_authority_chain` are unchanged, and the `dat/0.1` corpus is byte-identical. 24 vectors
+  in `vectors/dat/0.1-acceptance/` (SPEC §12.2), reproducible by
+  `vectors/_generate_acceptance.py`. Not included: withdrawing or renewing an acceptance, and a
+  post-quantum signature on one.
+
 ### Fixed
 - **Attenuation: a child could drop a list its parent sets.** `check_attenuation` read an
   absent or empty `counterparty_allowlist` / `jurisdictions` on the child as the empty set,

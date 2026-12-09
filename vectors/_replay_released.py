@@ -41,6 +41,10 @@ def _revocation(v):
 
 PQ_KEY = "stellarminds.ai.hybrid_signatures"
 
+#: The corpora a release is replayed against. Others under the same directory
+#: (grantee acceptance, SPEC §12.2) test API a ``dat/0.1`` verifier need not have.
+CORPORA = ("0.1", "0.1-pq-signatures")
+
 
 def _switches(v):
     return {
@@ -82,7 +86,7 @@ def main() -> int:
     if want_version and sm_dat.__version__ != want_version:
         print(f"expected sm_dat {want_version}")
         return 2
-    files = sorted(root.glob("*/*.json"))
+    files = sorted(path for corpus in CORPORA for path in (root / corpus).glob("*.json"))
     bad = skipped = 0
     for path in files:
         v = json.loads(path.read_text())
