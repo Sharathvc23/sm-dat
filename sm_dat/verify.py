@@ -15,8 +15,9 @@ import reprlib
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, Collection
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable
 
+from . import _renewal
 from . import pq as _pq
 from ._time import parse_rfc3339 as _parse_rfc3339
 from .grant import grant_canonical_for, verify_grant_signature
@@ -191,6 +192,13 @@ def _structure(grant: Any) -> str | None:
         md = delegation.get("max_depth", DEFAULT_MAX_DEPTH)
         if isinstance(md, bool) or not isinstance(md, int) or md < 0:
             return "delegation.max_depth must be a non-negative integer"
+    # The canonical form shared with ARP receipts leaves ``evidence.witness_signatures``
+    # out of the signed bytes and of the digest (a receipt's co-signatures are added
+    # after it is signed). A grant has no such member: one here would be content that
+    # no signature covers, riding on a grant that still verifies.
+    evidence = grant.get("evidence")
+    if isinstance(evidence, dict) and "witness_signatures" in evidence:
+        return "a grant has no evidence.witness_signatures (nothing signs that member)"
     return None
 
 
@@ -286,6 +294,19 @@ def _finish(verdict: Verdict, pq: PQContext, *, summarize: bool) -> Verdict:
     )
 
 
+def split_pin(options: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """``(options without pq_pin_new, whether a pin was asked for)``, for a
+    caller that verifies first and writes the pin only once its own checks have
+    passed too. The post-quantum arguments are validated here as they were
+    given, so a programming error raises before anything is verified."""
+    _pq.check_pq_args(
+        options.get("pq_policy", "auto"), options.get("pq_key_resolver"),
+        options.get("pq_binding_store"), options.get("pq_trust_inline_pub", False),
+        options.get("pq_pin_new", False),
+    )
+    return {k: v for k, v in options.items() if k != "pq_pin_new"}, options.get("pq_pin_new", False)
+
+
 def check_grant_signatures(
     grant: dict[str, Any],
     *,
@@ -310,6 +331,57 @@ def check_grant_signatures(
     return _finish(rejected or Verdict(SATISFIED, "ok", gid, **report), pq, summarize=False)
 
 
+def _ask_revocation(
+    checker: RevocationChecker, grant_id: str, issued_at: str
+) -> tuple[bool | None, str]:
+    """``(state, detail)`` from the caller's revocation checker. A checker that
+    raises (its list could not be fetched, its store is down) has not answered:
+    that is "cannot tell", the same as returning ``None``, and never a property
+    of the grant."""
+    try:
+        state = checker(grant_id, issued_at)
+    except Exception as exc:  # noqa: BLE001 — any failure of the checker is "unknown"
+        return None, f"checker failed: {type(exc).__name__}: {_short(str(exc))}"
+    if state is None:
+        return None, "checker could not resolve"
+    return bool(state), ""
+
+
+def _held_renewals(renewals: Iterable[Any] | None) -> tuple[Any, ...]:
+    """The caller's ``renewals`` as a tuple: every grant in a chain is checked
+    against the same ones, so a one-shot iterator must not be used up by the
+    first. ``None`` is "none held". Text raises ``TypeError``."""
+    return () if renewals is None else tuple(_renewal.as_iterable(renewals))
+
+
+def _renewal_gate(
+    grant: dict[str, Any], renewals: tuple[Any, ...], t: datetime
+) -> tuple[str, str, str] | None:
+    """SPEC §7.1: ``(status, reason, detail)`` if renewal stands between this
+    grant and the action at ``t``, else ``None``.
+
+    A grant without renewal terms is never stopped here. Terms that are not well
+    formed are ``VIOLATED``: the grantor asked for something this verifier cannot
+    read, and ignoring it would grant more than was given. When no held renewal
+    reaches ``t`` the answer is ``INDETERMINATE``: the grantor may have renewed
+    and this verifier not been given it. Renewals that do not count (wrong grant,
+    bad signature, too long) are passed over, so junk in ``renewals`` can neither
+    extend a grant nor end it.
+    """
+    present, raw = _renewal.find_terms(grant)
+    if not present:
+        return None
+    terms = _renewal.parse_terms(raw)
+    if terms is None:
+        return (VIOLATED, "renewal_terms_malformed",
+                f"extensions[{_renewal.RENEWAL_EXTENSION_KEY!r}] is not "
+                '{"v": 1, "interval_seconds": 1..10^9, "grace_seconds": 0..10^9}')
+    if t <= _renewal.stands_until(grant, terms, renewals, t):
+        return None
+    return (INDETERMINATE, "renewal_unknown",
+            "the grant must be renewed and no renewal held reaches this instant")
+
+
 def verify_grant(
     grant: dict[str, Any],
     action: dict[str, Any],
@@ -322,6 +394,7 @@ def verify_grant(
     predicate_evaluator: PredicateEvaluator | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    renewals: Iterable[Any] | None = None,
     pq_policy: str = "auto",
     pq_key_resolver: PQKeyResolver | None = None,
     pq_binding_store: BindingStore | None = None,
@@ -351,6 +424,13 @@ def verify_grant(
     ``INDETERMINATE(root_grantor_unresolved)`` — the chain walk
     (``verify_authority_chain``) resolves the root and applies the set there.
 
+    ``renewals`` is the renewal objects the verifier holds (SPEC §7.1), for any
+    grants. It matters only for a grant that carries renewal terms: such a grant
+    stands until its first deadline and after that only as far as a held renewal
+    by its grantor reaches. Past that it is ``INDETERMINATE(renewal_unknown)``,
+    with or without ``renewals``, because a renewal may exist that was not
+    supplied. A renewal that does not count is passed over.
+
     **Post-quantum signatures (SPEC §8.1).** After the Ed25519 signature, the
     grant's hybrid container is checked under ``pq_policy``:
 
@@ -379,7 +459,7 @@ def verify_grant(
         grant, action, issued_at, agent_did=agent_did, receipt_id=receipt_id,
         ledger_context=ledger_context, revocation_checker=revocation_checker,
         predicate_evaluator=predicate_evaluator, require_revocation_source=require_revocation_source,
-        trusted_grantors=trusted_grantors, pq=pq,
+        trusted_grantors=trusted_grantors, renewals=_held_renewals(renewals), pq=pq,
     )
     return _finish(verdict, pq, summarize=False)
 
@@ -405,6 +485,7 @@ def _verify_grant(
     predicate_evaluator: PredicateEvaluator | None,
     require_revocation_source: bool,
     trusted_grantors: Collection[str] | None,
+    renewals: tuple[Any, ...],
     pq: PQContext,
 ) -> Verdict:
     """:func:`verify_grant` without writing pins: the chain walk calls this for
@@ -466,6 +547,12 @@ def _verify_grant(
     if t > parse_rfc3339(grant["not_after"]):  # type: ignore[operator]
         return v("expired")
 
+    # 4a. renewal (SPEC §7.1) — a grant that must be kept alive by its grantor
+    stopped = _renewal_gate(grant, renewals, t)
+    if stopped is not None:
+        status, reason, detail = stopped
+        return Verdict(status, reason, gid, detail, **report)
+
     # 5. revocation
     if grant.get("revocation") is None:
         if require_revocation_source:
@@ -473,9 +560,9 @@ def _verify_grant(
     else:
         if revocation_checker is None:
             return ind("revocation_unknown", "no revocation_checker supplied")
-        state = revocation_checker(grant["grant_id"], issued_at)
+        state, why = _ask_revocation(revocation_checker, grant["grant_id"], issued_at)
         if state is None:
-            return ind("revocation_unknown", "checker could not resolve")
+            return ind("revocation_unknown", why)
         if state:
             return v("revoked")
 
@@ -744,6 +831,7 @@ def _walk_chain_entry(
     revocation_checker: RevocationChecker | None,
     require_revocation_source: bool,
     trusted_grantors: Collection[str] | None,
+    renewals: tuple[Any, ...],
     pq: PQContext,
 ) -> tuple[list[GrantNode], Verdict | None]:
     """Walk one authority_chain entry's ancestors leaf-to-root along
@@ -763,9 +851,9 @@ def _walk_chain_entry(
     Each ancestor is held to the checks a directly-presented grant gets that
     do not depend on the action's scope: structure, self-grant, signature,
     continuity with its child, attenuation of its child, its own validity
-    window at the action's ``issued_at``, and its own revocation. A revoked
-    or not-yet-valid parent cannot lend authority to a child, however well
-    the child itself narrows. "Signature" is both signatures under the same
+    window at the action's ``issued_at``, its own renewal (SPEC §7.1) and its
+    own revocation. A revoked, lapsed or not-yet-valid parent cannot lend
+    authority to a child, however well the child itself narrows. "Signature" is both signatures under the same
     post-quantum policy as the leaf (``pq``), with the resolver asked about the
     ancestor's own ``grantor_did``.
 
@@ -818,6 +906,11 @@ def _walk_chain_entry(
             if rejected.reason == "bad_signature":
                 return fail(VIOLATED, "bad_signature", "ancestor grant")
             return fail(VIOLATED, rejected.reason, f"ancestor grant: {rejected.detail}")
+        if parent.get("initial_bind"):
+            # §3.0: it authorizes nothing, so nothing can be delegated from it,
+            # whatever scope it was signed with.
+            return fail(VIOLATED, "initial_bind_authorizes_nothing",
+                        "ancestor grant: an initial-bind grant lends no authority")
         if cur["grantor_did"] != parent["grantee_did"]:
             return fail(VIOLATED, "chain_discontinuity",
                         f"child.grantor_did {_quoted(cur['grantor_did'])} != "
@@ -834,6 +927,11 @@ def _walk_chain_entry(
             return fail(VIOLATED, "ancestor_not_yet_valid", f"ancestor not_before {parent['not_before']}")
         if t > parse_rfc3339(parent["not_after"]):  # type: ignore[operator]
             return fail(VIOLATED, "ancestor_expired", f"ancestor not_after {parent['not_after']}")
+        # The ancestor's own renewal — same gate as verify_grant step 4a.
+        stopped = _renewal_gate(parent, renewals, t)
+        if stopped is not None:
+            status, reason, detail = stopped
+            return fail(status, reason, f"ancestor grant: {detail}")
         # The ancestor's own revocation — same gate as verify_grant step 5.
         if parent.get("revocation") is None:
             if require_revocation_source:
@@ -842,9 +940,9 @@ def _walk_chain_entry(
             if revocation_checker is None:
                 return fail(INDETERMINATE, "revocation_unknown",
                             "ancestor declares a revocation source; no revocation_checker supplied")
-            state = revocation_checker(parent_id, issued_at)
+            state, why = _ask_revocation(revocation_checker, parent_id, issued_at)
             if state is None:
-                return fail(INDETERMINATE, "revocation_unknown", "ancestor: checker could not resolve")
+                return fail(INDETERMINATE, "revocation_unknown", f"ancestor: {why}")
             if state:
                 return fail(VIOLATED, "ancestor_revoked")
 
@@ -874,6 +972,7 @@ def _trace_chain_entry(
     predicate_evaluator: PredicateEvaluator | None,
     require_revocation_source: bool,
     trusted_grantors: Collection[str] | None,
+    renewals: tuple[Any, ...],
     pq: PQContext,
 ) -> tuple[list[GrantNode], Verdict | None]:
     """One authority_chain entry, leaf + full ancestor walk. Returns
@@ -898,6 +997,7 @@ def _trace_chain_entry(
         revocation_checker=revocation_checker,
         require_revocation_source=require_revocation_source,
         trusted_grantors=trusted_grantors,
+        renewals=renewals,
         pq=pq,
     )
     if stop is not None:
@@ -919,6 +1019,7 @@ def _trace_chain_entry(
         predicate_evaluator=predicate_evaluator,
         require_revocation_source=require_revocation_source,
         trusted_grantors=None,
+        renewals=renewals,
         pq=pq,
     )
     return [GrantNode(gid, leaf_verdict, 0, False), *ancestor_nodes], leaf_verdict
@@ -933,6 +1034,7 @@ def verify_authority_chain_trace(
     predicate_evaluator: PredicateEvaluator | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    renewals: Iterable[Any] | None = None,
     pq_policy: str = "auto",
     pq_key_resolver: PQKeyResolver | None = None,
     pq_binding_store: BindingStore | None = None,
@@ -950,6 +1052,10 @@ def verify_authority_chain_trace(
     ``ledger_context``) for trace completeness — these callbacks are
     query-only per their existing contract, so this has no side effects
     beyond the extra call.
+
+    ``renewals`` is the renewal objects the verifier holds, for any grants on
+    any path (SPEC §7.1): every grant that carries renewal terms, leaf or
+    ancestor, must have been kept alive at the receipt's ``issued_at``.
 
     Never raises, even on a malformed grant. Structural defects the walk can
     name (a non-object ``delegation``, a non-RFC 3339 timestamp, a missing
@@ -971,6 +1077,7 @@ def verify_authority_chain_trace(
     aggregate is ``SATISFIED``.
     """
     pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
+    held_renewals = _held_renewals(renewals)
     if not isinstance(receipt, dict):
         return ChainTrace(aggregate=_finish(Verdict(VIOLATED, "malformed", None, "receipt is not an object"),
                                             pq, summarize=True), chains=[])
@@ -993,6 +1100,7 @@ def verify_authority_chain_trace(
                 predicate_evaluator=predicate_evaluator,
                 require_revocation_source=require_revocation_source,
                 trusted_grantors=trusted_grantors,
+                renewals=held_renewals,
                 pq=pq,
             )
         except _pq.PQStoreUnavailable:
@@ -1041,6 +1149,7 @@ def verify_authority_chain(
     predicate_evaluator: PredicateEvaluator | None = None,
     require_revocation_source: bool = False,
     trusted_grantors: Collection[str] | None = None,
+    renewals: Iterable[Any] | None = None,
     pq_policy: str = "auto",
     pq_key_resolver: PQKeyResolver | None = None,
     pq_binding_store: BindingStore | None = None,
@@ -1058,6 +1167,7 @@ def verify_authority_chain(
         predicate_evaluator=predicate_evaluator,
         require_revocation_source=require_revocation_source,
         trusted_grantors=trusted_grantors,
+        renewals=renewals,
         pq_policy=pq_policy,
         pq_key_resolver=pq_key_resolver,
         pq_binding_store=pq_binding_store,

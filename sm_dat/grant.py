@@ -42,10 +42,14 @@ def build_grant(
     alt_summaries: list[dict[str, str]] | None = None,
     authorization_ceremony: dict[str, Any] | None = None,
     initial_bind: bool = False,
+    renewal: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Construct an unsigned DAT envelope (SPEC §3). Validates structure only;
     ``grantor_did`` and ``grant_id`` may be left None and are filled by
-    :func:`sign_grant`. ``initial_bind=True`` permits an empty scope (SPEC §3.3)."""
+    :func:`sign_grant`. ``initial_bind=True`` permits an empty scope (SPEC §3.3).
+    ``renewal`` is the grant's renewal terms (SPEC §7.1), as
+    :func:`sm_dat.renewal_terms` returns them; they are written to
+    ``extensions`` and the grant then stands only while its grantor renews it."""
     cats = list(action_categories)
     if not cats and not initial_bind:
         raise ValueError("action_categories must be non-empty")
@@ -80,6 +84,12 @@ def build_grant(
         grant["alt_summaries"] = alt_summaries
     if initial_bind:
         grant["initial_bind"] = True
+    if renewal is not None:
+        from . import _renewal  # imports this module
+
+        if _renewal.parse_terms(renewal) is None:
+            raise ValueError("renewal must be the terms sm_dat.renewal_terms() returns")
+        grant["extensions"] = {_renewal.RENEWAL_EXTENSION_KEY: dict(renewal)}
     return grant
 
 
@@ -238,6 +248,59 @@ def ed25519_key_problem(public_key: bytes) -> str | None:
 MAX_SIGNATURE_CHARS = 128
 
 
+def b64decode_canonical(text: Any) -> bytes:
+    """Decode standard base64, accepting only the canonical spelling of the bytes.
+
+    ``base64.b64decode(validate=True)`` refuses characters outside the alphabet
+    and missing padding, but it ignores the unused low bits of the last character
+    before the padding: a 64-byte signature has 16 spellings that decode to the
+    same bytes. A digest taken over a signed object covers the signature text, so
+    each spelling would be a different object with the same valid signature.
+    Raises ``ValueError`` or ``TypeError`` for anything but the one spelling.
+    """
+    if not isinstance(text, str):
+        raise TypeError(f"expected a string, got {type(text).__name__}")
+    raw = base64.b64decode(text, validate=True)
+    if base64.b64encode(raw).decode("ascii") != text:
+        raise ValueError("not the canonical base64 encoding of its bytes")
+    return raw
+
+
+def signature_verifies(signed: Any, did: Any) -> bool:
+    """True iff ``signed["signature"]`` is ``did``'s Ed25519 signature over the
+    JCS form of ``signed`` without its ``signature`` member (SPEC §8).
+
+    The one signature check for every object signed this way: a grant (by its
+    ``grantor_did``), an acceptance or withdrawal (by the ``grantee_did``) and a
+    renewal (by the ``grantor_did``). ``did`` and the signature text are
+    length-checked before they are decoded; a key that
+    :func:`ed25519_key_problem` refuses never verifies; the signature must be
+    canonical base64 (:func:`b64decode_canonical`). Never raises.
+    """
+    try:
+        sig_text = signed["signature"]
+        if not isinstance(did, str) or len(did) > _pq.MAX_GRANTOR_DID_CHARS:
+            return False
+        if not isinstance(sig_text, str) or len(sig_text) > MAX_SIGNATURE_CHARS:
+            return False
+        pub = pubkey_from_did(did)
+        if ed25519_key_problem(pub.public_bytes_raw()) is not None:
+            return False
+        pub.verify(b64decode_canonical(sig_text), canonical_bytes(signed, include_signature=False))
+        return True
+    except Exception:  # noqa: BLE001 — any failure is a non-verifying signature
+        return False
+
+
+def sign_detached(signer: Identity, body: dict[str, Any]) -> dict[str, Any]:
+    """``body`` plus ``signature``: ``signer``'s Ed25519 signature over the JCS
+    form of ``body`` without a ``signature`` member, in canonical base64. The
+    counterpart of :func:`signature_verifies`."""
+    unsigned = {k: v for k, v in body.items() if k != "signature"}
+    signature = signer.sign(canonical_bytes(unsigned, include_signature=False))
+    return {**unsigned, "signature": base64.b64encode(signature).decode("ascii")}
+
+
 def verify_grant_signature(grant: dict[str, Any]) -> bool:
     """True iff ``grant.signature`` verifies under ``grantor_did``'s key over the
     canonical envelope. Unlike ``sm_arp.verify_signature`` (which keys off
@@ -248,21 +311,9 @@ def verify_grant_signature(grant: dict[str, Any]) -> bool:
     the verify functions apply a post-quantum policy as well. ``grantor_did`` and
     ``signature`` are length-checked before they are decoded. A grantor key that
     :func:`ed25519_key_problem` refuses (a small-order point, a non-canonical
-    encoding) never verifies, and ``signature`` must be canonical base64. Never
-    raises."""
+    encoding) never verifies, and ``signature`` must be the canonical base64
+    spelling of its bytes (:func:`b64decode_canonical`). Never raises."""
     try:
-        did, sig_text = grant["grantor_did"], grant["signature"]
-        if not isinstance(did, str) or len(did) > _pq.MAX_GRANTOR_DID_CHARS:
-            return False
-        if not isinstance(sig_text, str) or len(sig_text) > MAX_SIGNATURE_CHARS:
-            return False
-        pub = pubkey_from_did(did)
-        if ed25519_key_problem(pub.public_bytes_raw()) is not None:
-            return False
-        # validate=True: one spelling per signature (no characters outside the
-        # alphabet skipped, no missing padding accepted).
-        sig = base64.b64decode(sig_text, validate=True)
-        pub.verify(sig, canonical_bytes(grant, include_signature=False))
-        return True
-    except Exception:  # noqa: BLE001 — any failure is a non-verifying signature
+        return signature_verifies(grant, grant["grantor_did"])
+    except Exception:  # noqa: BLE001 — a grant that is not an object, or has no grantor
         return False

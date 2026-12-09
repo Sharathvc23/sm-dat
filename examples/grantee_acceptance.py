@@ -1,4 +1,5 @@
-"""Two owners, one grant: the grantee signs that it accepts it (SPEC §6.3).
+"""Two owners, one grant: the grantee signs that it accepts it, and later that it
+withdraws (SPEC §6.3).
 
 A principal's agent hires another owner's agent and sub-delegates part of its
 authority. The grant is signed by the one who gives it. The acceptance is signed
@@ -11,7 +12,9 @@ by the one who takes it, over the digest of the exact grant it saw.
      INDETERMINATE(acceptance_unknown): missing data, not a refusal;
   5. the hiring agent re-signs wider terms under the same grant id ->
      VIOLATED(acceptance_grant_mismatch): the acceptance is for other bytes;
-  6. a third party cannot accept a grant made out to someone else.
+  6. a third party cannot accept a grant made out to someone else;
+  7. the hired agent withdraws: what it did before stays authorized, what comes
+     after is VIOLATED(acceptance_withdrawn), and nobody else can do that for it.
 
 Run:  python examples/grantee_acceptance.py
 """
@@ -28,6 +31,8 @@ from sm_dat import (
     sign_grant,
     verify_acceptance,
     verify_authority_chain_accepted,
+    verify_withdrawal,
+    withdraw_from_grant,
 )
 
 PRINCIPAL = Identity.from_seed(b"\x01" * 32)
@@ -74,12 +79,12 @@ def main() -> None:
                                amount_cents=2500, currency="USD",
                                counterparty_label="domain:amctheatres.com"),
     }
-    both = {root["grant_id"]: root_ok, sub["grant_id"]: sub_ok}
+    both = [root_ok, sub_ok]
     v = verify_authority_chain_accepted(receipt, grants, both)
     print("both accepted       :", v.status, f"({v.reason})")
     assert v.status == "SATISFIED"
 
-    v = verify_authority_chain_accepted(receipt, grants, {root["grant_id"]: root_ok})
+    v = verify_authority_chain_accepted(receipt, grants, [root_ok])
     print("one not held        :", v.status, f"({v.reason})")
     assert (v.status, v.reason) == ("INDETERMINATE", "acceptance_unknown")
 
@@ -96,6 +101,25 @@ def main() -> None:
         print("third party accepts : refused", f"({refused.verdict.reason})")
     else:
         raise AssertionError("a third party accepted a grant made out to someone else")
+
+    # The hired agent ends it from its side, five days after the purchase above.
+    gone = withdraw_from_grant(HIRED, sub, reason="ended", withdrawn_at="2026-04-15T00:00:00Z")
+    assert verify_withdrawal(gone, sub).ok
+    v = verify_authority_chain_accepted(receipt, grants, both, withdrawals=[gone])
+    print("before withdrawing  :", v.status, f"({v.reason})")
+    assert v.status == "SATISFIED"
+
+    later = {**receipt, "issued_at": "2026-04-20T19:00:00Z"}
+    v = verify_authority_chain_accepted(later, grants, both, withdrawals=[gone])
+    print("after withdrawing   :", v.status, f"({v.reason})")
+    assert (v.status, v.reason) == ("VIOLATED", "acceptance_withdrawn")
+
+    try:
+        withdraw_from_grant(AGENT, sub, reason="ended")     # the grantor of `sub`, not its grantee
+    except AcceptanceRefused as refused:
+        print("grantor withdraws   : refused", f"({refused.verdict.reason})")
+    else:
+        raise AssertionError("someone other than the grantee withdrew")
 
 
 if __name__ == "__main__":

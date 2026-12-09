@@ -1,0 +1,99 @@
+{
+  "expect": [
+    "VIOLATED",
+    "initial_bind_authorizes_nothing"
+  ],
+  "grants": [
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": null
+      },
+      "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:fbb7fc7872762b53",
+      "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+      "human_summary": "Initial bind, with a scope.",
+      "initial_bind": true,
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": null,
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {},
+        "stateless": {
+          "amount_cents_per_action_max": 5000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA",
+            "US-NY"
+          ]
+        }
+      },
+      "signature": "8qgjQ+3z24fJVEuKtH4SzOwI4yQQve9njQomnPH+MtI01bnRLNaflF7gzgapo7w5d42mfz4tZma3P62Z3XxVDA==",
+      "version": "dat/0.1"
+    },
+    {
+      "authorization_ceremony": null,
+      "delegation": {
+        "max_depth": 4,
+        "parent_grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:fbb7fc7872762b53"
+      },
+      "grant_id": "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:08ca22b3e9d0c005",
+      "grantee_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2",
+      "grantor_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+      "human_summary": "Sub: <=$30, AMC only.",
+      "issued_at": "2026-04-01T00:00:00Z",
+      "not_after": "2026-06-30T23:59:59Z",
+      "not_before": "2026-04-01T00:00:00Z",
+      "revocation": null,
+      "scope": {
+        "action_categories": [
+          "purchase"
+        ],
+        "predicate": null,
+        "stateful": {},
+        "stateless": {
+          "amount_cents_per_action_max": 3000,
+          "amount_currency": "USD",
+          "counterparty_allowlist": [
+            "domain:amctheatres.com"
+          ],
+          "jurisdictions": [
+            "US-MA"
+          ]
+        }
+      },
+      "signature": "d++0swczSASyxuisclDZ7m3B/1iN4/lveKhmcLbC9r8+z0w8DHbpbwJ1TJpTehdat8Q+kleTaYbZWkdupdu/Aw==",
+      "version": "dat/0.1"
+    }
+  ],
+  "kind": "chain",
+  "name": "subdelegation_from_an_initial_bind",
+  "receipt": {
+    "action": {
+      "amount": {
+        "cents": 2500,
+        "currency": "USD"
+      },
+      "category": "purchase",
+      "counterparty_label": "domain:amctheatres.com",
+      "human_summary": "2 tickets",
+      "jurisdiction": "US-MA",
+      "outcome": "completed"
+    },
+    "authority_chain": [
+      "dat:did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH:08ca22b3e9d0c005"
+    ],
+    "issued_at": "2026-04-10T19:00:00Z",
+    "issuer_did": "did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2"
+  },
+  "since": "0.5.0"
+}

@@ -18,8 +18,8 @@
     }
   },
   "expect": [
-    "VIOLATED",
-    "acceptance_bad_signature"
+    "INDETERMINATE",
+    "acceptance_unknown"
   ],
   "grants": [
     {

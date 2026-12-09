@@ -1,0 +1,48 @@
+{
+  "action": {
+    "amount": {
+      "cents": 2500,
+      "currency": "USD"
+    },
+    "category": "purchase",
+    "human_summary": "2 tickets",
+    "outcome": "completed"
+  },
+  "agent_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+  "expect": [
+    "SATISFIED",
+    "ok"
+  ],
+  "grant": {
+    "authorization_ceremony": null,
+    "delegation": {
+      "max_depth": 4,
+      "parent_grant_id": null
+    },
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:89f0b499826991ba",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "human_summary": "Buy movie tickets, <=$50 each, renewed daily.",
+    "issued_at": "2026-04-01T00:00:00Z",
+    "not_after": "2026-06-30T23:59:59Z",
+    "not_before": "2026-04-01T00:00:00Z",
+    "revocation": null,
+    "scope": {
+      "action_categories": [
+        "purchase"
+      ],
+      "predicate": null,
+      "stateful": {},
+      "stateless": {
+        "amount_cents_per_action_max": 5000,
+        "amount_currency": "USD"
+      }
+    },
+    "signature": "BT3NhdwKXfSkR3EIXqrZysKxxt6vQKm+7OZCPzyzK9XEcGWTqfFt74f+QE0d8C24fxwELtMk5JeTbbagv5p0CQ==",
+    "version": "dat/0.1"
+  },
+  "issued_at": "2026-05-15T00:00:00Z",
+  "kind": "renewed_grant",
+  "name": "a_grant_without_terms_needs_no_renewal",
+  "renewals": null
+}

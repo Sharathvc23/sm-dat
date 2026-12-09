@@ -1,11 +1,16 @@
-"""Generate the grantee-acceptance conformance corpus (SPEC §6.3, §12.2).
+"""Generate the grantee acceptance and withdrawal conformance corpus (SPEC §6.3, §12.2).
 
 Deterministic: fixed seeds and timestamps, and Ed25519 signing has no randomness,
 so re-running reproduces identical vectors (CI checks this). Each vector pins an
 expected ``[status, reason]``:
 
 ``kind: "acceptance"``      ``verify_acceptance(acceptance, grant, at=at)``
-``kind: "accepted_chain"``  ``verify_authority_chain_accepted(receipt, grants, acceptances)``
+``kind: "withdrawal"``      ``verify_withdrawal(withdrawal, grant)``
+``kind: "accepted_chain"``  ``verify_authority_chain_accepted(receipt, grants, acceptances,
+                            withdrawals=withdrawals)``, ``grants`` keyed by ``grant_id``
+                            and ``withdrawals`` absent when none is held. ``acceptances``
+                            is passed as written: an object keyed by anything, whose
+                            values are acceptances or lists of them, or a list
 
 Kept apart from ``vectors/dat/0.1/``: a verifier that does not implement
 acceptance is not asked to run these, and that corpus is unchanged.
@@ -22,7 +27,7 @@ import pathlib
 
 from sm_arp import Identity, build_action, canonical_bytes
 
-from sm_dat import accept_grant, build_grant, build_initial_bind, sign_grant
+from sm_dat import accept_grant, build_grant, build_initial_bind, sign_grant, withdraw_from_grant
 
 OUT = pathlib.Path(__file__).parent / "dat" / "0.1-acceptance"
 
@@ -44,7 +49,7 @@ def add(name, **v):
 
 
 def resign(signer: Identity, acceptance: dict) -> dict:
-    """Sign ``acceptance`` as it stands, whatever it says."""
+    """Sign ``acceptance`` (or a withdrawal) as it stands, whatever it says."""
     body = {k: v for k, v in acceptance.items() if k != "signature"}
     body["signature"] = base64.b64encode(
         signer.sign(canonical_bytes(body, include_signature=False))
@@ -158,7 +163,7 @@ add("acceptance_signature_in_another_base64_spelling", kind="acceptance", grant=
 
 # The instant asked about is not RFC 3339 with an offset: nothing can be compared.
 add("acceptance_instant_unreadable", kind="acceptance", grant=G, acceptance=ACC,
-    at="2026-04-10 19:00", expect=["VIOLATED", "malformed"])
+    at="2026-04-10 19:00", expect=["VIOLATED", "acceptance_instant_malformed"])
 
 # --- a chain whose grants must all be accepted ---------------------------
 CHILD = child(G)
@@ -179,15 +184,18 @@ add("accepted_chain_ancestor_acceptance_not_held", kind="accepted_chain", receip
     grants=[G, CHILD], acceptances=by_id(ACC_CHILD),
     expect=["INDETERMINATE", "acceptance_unknown"])
 
+# What is held for the leaf does not count, so nothing is held for it. A genuine
+# acceptance may still exist: forging one cannot turn "unknown" into a refusal.
 add("accepted_chain_leaf_acceptance_forged", kind="accepted_chain", receipt=RCPT,
     grants=[G, CHILD], acceptances=by_id(ACC, resign(X, ACC_CHILD)),
-    expect=["VIOLATED", "acceptance_bad_signature"])
+    expect=["INDETERMINATE", "acceptance_unknown"])
 
-# B acted first and accepted afterwards.
+# The only acceptance held for the leaf was made after the action. B may have
+# accepted before as well (accepting again is allowed), so this is "unknown".
 add("accepted_chain_accepted_after_the_action", kind="accepted_chain", receipt=RCPT,
     grants=[G, CHILD],
     acceptances=by_id(ACC, accept_grant(B, CHILD, accepted_at="2026-04-10T19:00:01Z")),
-    expect=["VIOLATED", "acceptance_not_yet"])
+    expect=["INDETERMINATE", "acceptance_unknown"])
 
 # The chain itself refuses the action (over the child's cap). Acceptances do not
 # enter into it: the chain's verdict is returned unchanged.
@@ -205,6 +213,144 @@ BIND = sign_grant(P, build_initial_bind(grantee_did=A.did, **WINDOW))
 add("accepted_chain_initial_bind_needs_no_acceptance", kind="accepted_chain",
     receipt=receipt(G, A, chain=[BIND["grant_id"], G["grant_id"]]), grants=[BIND, G],
     acceptances=by_id(ACC), expect=["SATISFIED", "ok"])
+
+
+# --- one withdrawal, one grant -------------------------------------------
+# Appended after the acceptance vectors so those keep their file names.
+WITHDRAWN = "2026-04-05T00:00:00Z"
+WD = withdraw_from_grant(A, G, reason="ended", withdrawn_at=WITHDRAWN)
+
+
+def withdrawal_case(name, grant, withdrawal, expect):
+    add(name, kind="withdrawal", grant=grant, withdrawal=withdrawal, expect=expect)
+
+
+withdrawal_case("withdrawal_valid", G, WD, ["SATISFIED", "ok"])
+withdrawal_case("withdrawal_signed_by_another_key", G, resign(X, WD),
+                ["VIOLATED", "withdrawal_bad_signature"])
+# A third party withdraws someone else's grantee. Its signature is real.
+withdrawal_case("withdrawal_by_a_third_party", G, resign(X, {**WD, "grantee_did": X.did}),
+                ["VIOLATED", "withdrawal_grant_mismatch"])
+# The grantor cannot withdraw for the grantee; ending a grant from its side is revocation (§7).
+withdrawal_case("withdrawal_by_the_grantor", G, resign(P, {**WD, "grantee_did": P.did}),
+                ["VIOLATED", "withdrawal_grant_mismatch"])
+withdrawal_case("withdrawal_of_another_version_of_the_grant", G_WIDER, WD,
+                ["VIOLATED", "withdrawal_grant_mismatch"])
+withdrawal_case("withdrawal_of_another_grant", G_OTHER, WD,
+                ["VIOLATED", "withdrawal_grant_mismatch"])
+withdrawal_case("withdrawal_wrong_version", G, resign(A, {**WD, "version": "dat-withdrawal/9.9"}),
+                ["VIOLATED", "withdrawal_malformed"])
+withdrawal_case("withdrawal_unknown_reason", G, resign(A, {**WD, "reason": "bored"}),
+                ["VIOLATED", "withdrawal_malformed"])
+withdrawal_case("withdrawal_extra_member", G, resign(A, {**WD, "until": "2026-05-01T00:00:00Z"}),
+                ["VIOLATED", "withdrawal_malformed"])
+withdrawal_case("withdrawal_missing_member", G, {k: v for k, v in WD.items() if k != "reason"},
+                ["VIOLATED", "withdrawal_malformed"])
+withdrawal_case("withdrawal_withdrawn_at_without_offset", G,
+                resign(A, {**WD, "withdrawn_at": "2026-04-05T00:00:00"}),
+                ["VIOLATED", "withdrawal_malformed"])
+withdrawal_case("withdrawal_of_a_grant_that_does_not_verify", G_FORGED, WD,
+                ["VIOLATED", "bad_signature"])
+_wsig = WD["signature"]
+assert _wsig.endswith("==") and _B64.index(_wsig[-3]) & 0b1111 == 0
+withdrawal_case("withdrawal_signature_in_another_base64_spelling", G,
+                {**WD, "signature": _wsig[:-3] + _B64[_B64.index(_wsig[-3]) | 0b0001] + "=="},
+                ["VIOLATED", "withdrawal_bad_signature"])
+
+# --- a chain, with withdrawals held --------------------------------------
+def withdrawn_chain(name, withdrawals, expect, *, acceptances=None, rcpt=RCPT, grants=(G, CHILD)):
+    add(name, kind="accepted_chain", receipt=rcpt, grants=list(grants),
+        acceptances=by_id(ACC, ACC_CHILD) if acceptances is None else acceptances,
+        withdrawals=withdrawals, expect=expect)
+
+
+WD_CHILD = withdraw_from_grant(B, CHILD, reason="ended", withdrawn_at=WITHDRAWN)
+withdrawn_chain("accepted_chain_leaf_withdrawn_before_the_action", [WD_CHILD],
+                ["VIOLATED", "acceptance_withdrawn"])
+# The grantee in the middle withdrew: what it delegated onward ends with it.
+withdrawn_chain("accepted_chain_ancestor_withdrawn_before_the_action", [WD],
+                ["VIOLATED", "acceptance_withdrawn"])
+withdrawn_chain("accepted_chain_withdrawn_at_the_instant_of_the_action",
+                [withdraw_from_grant(B, CHILD, reason="ended", withdrawn_at="2026-04-10T21:00:00+02:00")],
+                ["VIOLATED", "acceptance_withdrawn"])
+# What was done before the withdrawal stays authorized.
+withdrawn_chain("accepted_chain_withdrawn_after_the_action",
+                [withdraw_from_grant(B, CHILD, reason="superseded", withdrawn_at="2026-04-10T19:00:01Z")],
+                ["SATISFIED", "ok"])
+# Declined on the record: never accepted, and withdrawn from. A refusal, not "unknown".
+withdrawn_chain("accepted_chain_declined_never_accepted",
+                [withdraw_from_grant(B, CHILD, reason="declined", withdrawn_at=ACCEPTED)],
+                ["VIOLATED", "acceptance_withdrawn"], acceptances=by_id(ACC))
+# A withdrawal is final: accepting the same grant again afterwards changes nothing.
+withdrawn_chain("accepted_chain_accepted_again_after_withdrawing", [WD_CHILD],
+                ["VIOLATED", "acceptance_withdrawn"],
+                acceptances=by_id(ACC, accept_grant(B, CHILD, accepted_at="2026-04-06T00:00:00Z")))
+# Withdrawals that do not count are passed over: nobody else can end the grant.
+withdrawn_chain("accepted_chain_withdrawal_signed_by_another_key", [resign(X, WD_CHILD)],
+                ["SATISFIED", "ok"])
+withdrawn_chain("accepted_chain_withdrawal_by_the_grantor",
+                [resign(A, {**WD_CHILD, "grantee_did": A.did})], ["SATISFIED", "ok"])
+withdrawn_chain("accepted_chain_withdrawal_of_another_grant",
+                [withdraw_from_grant(A, G_OTHER, reason="ended", withdrawn_at=WITHDRAWN)],
+                ["SATISFIED", "ok"])
+# ...and junk next to a real withdrawal does not hide it.
+withdrawn_chain("accepted_chain_junk_among_the_withdrawals", [None, 7, "x", {}, resign(X, WD_CHILD), WD],
+                ["VIOLATED", "acceptance_withdrawn"])
+# A refusal on one grant outranks "unknown" on another (§5.3): no acceptance is
+# held for the leaf, and the root's grantee has withdrawn.
+withdrawn_chain("accepted_chain_refusal_outranks_unknown", [WD],
+                ["VIOLATED", "acceptance_withdrawn"], acceptances=by_id(ACC))
+# The chain itself refuses: withdrawals do not enter into it.
+withdrawn_chain("accepted_chain_underlying_violation_with_a_withdrawal", [WD_CHILD],
+                ["VIOLATED", "amount_cap_exceeded"], rcpt=receipt(CHILD, B, cents=4000))
+
+# --- how acceptances are held --------------------------------------------
+def held_chain(name, acceptances, expect, *, rcpt=RCPT, grants=(G, CHILD)):
+    add(name, kind="accepted_chain", receipt=rcpt, grants=list(grants),
+        acceptances=acceptances, expect=expect)
+
+
+# B accepted, and accepted again later. Any one made before the action is enough,
+# whichever the verifier happens to list first.
+ACC_CHILD_AGAIN = accept_grant(B, CHILD, accepted_at="2026-04-20T00:00:00Z")
+held_chain("accepted_chain_accepted_twice_as_lists",
+           {G["grant_id"]: [ACC], CHILD["grant_id"]: [ACC_CHILD_AGAIN, ACC_CHILD]},
+           ["SATISFIED", "ok"])
+held_chain("accepted_chain_acceptances_as_a_list", [ACC_CHILD_AGAIN, ACC, ACC_CHILD],
+           ["SATISFIED", "ok"])
+# How the verifier files them carries no meaning: each acceptance names its grant.
+held_chain("accepted_chain_filed_under_other_keys", {"a": ACC_CHILD, "b": ACC},
+           ["SATISFIED", "ok"])
+# Forged and junk entries next to the genuine ones change nothing.
+held_chain("accepted_chain_junk_next_to_the_genuine",
+           [None, 7, "x", {}, resign(X, ACC_CHILD), resign(X, ACC), ACC_CHILD, ACC],
+           ["SATISFIED", "ok"])
+held_chain("accepted_chain_nothing_held", [], ["INDETERMINATE", "acceptance_unknown"])
+# One grantee's acceptance does not stand in for another's.
+held_chain("accepted_chain_root_acceptance_offered_for_the_leaf",
+           {CHILD["grant_id"]: ACC, G["grant_id"]: ACC},
+           ["INDETERMINATE", "acceptance_unknown"])
+
+# A receipt that cites two grants rests on both: each needs its acceptance.
+RCPT_TWO = receipt(G, A, chain=[G["grant_id"], G_OTHER["grant_id"]])
+ACC_OTHER = accept_grant(A, G_OTHER, accepted_at=ACCEPTED)
+held_chain("accepted_chain_two_cited_grants_both_accepted", [ACC, ACC_OTHER], ["SATISFIED", "ok"],
+           rcpt=RCPT_TWO, grants=(G, G_OTHER))
+held_chain("accepted_chain_two_cited_grants_one_accepted", [ACC],
+           ["INDETERMINATE", "acceptance_unknown"], rcpt=RCPT_TWO, grants=(G, G_OTHER))
+
+# The chain itself cannot be decided (the grant names a revocation source and the
+# replay supplies no checker): that verdict is returned unchanged.
+G_REVOCABLE = root(human_summary="Revocable.",
+                   revocation={"type": "status_list", "uri": "https://example.com/status/1"})
+held_chain("accepted_chain_underlying_indeterminate_unchanged",
+           [accept_grant(A, G_REVOCABLE, accepted_at=ACCEPTED)],
+           ["INDETERMINATE", "revocation_unknown"], rcpt=receipt(G_REVOCABLE, A),
+           grants=(G_REVOCABLE,))
+
+add("acceptance_member_not_a_string", kind="acceptance", grant=G,
+    acceptance={**ACC, "accepted_at": 20260401}, at=PURCHASE,
+    expect=["VIOLATED", "acceptance_malformed"])
 
 
 def main():

@@ -7,6 +7,7 @@ conformance test replays against the reference verifier.
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import pathlib
@@ -487,6 +488,50 @@ add("period_cap_amount_in_other_currency", kind="grant", grant=G_PERIOD_ONLY,
     action=act(amount_cents=5000, currency="EUR", jurisdiction="US-MA"),
     issued_at=PURCHASE, agent_did=A.did, ledger=eur_prior, since="0.4.2",
     expect=["VIOLATED", "amount_currency_mismatch"])
+
+
+# --- 0.5.0: one signature text, nothing unsigned, nothing from an initial bind ---
+# The same 64 signature bytes in another base64 spelling: the last character
+# before the padding carries four unused bits, set here. The digest of a grant
+# covers the signature text, so a second accepted spelling would be a second
+# digest for one grant.
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_sig = G["signature"]
+assert _sig.endswith("==") and _B64.index(_sig[-3]) & 0b1111 == 0
+G_RESPELLED = {**G, "signature": _sig[:-3] + _B64[_B64.index(_sig[-3]) | 0b0001] + "=="}
+assert base64.b64decode(G_RESPELLED["signature"]) == base64.b64decode(_sig)
+add("signature_in_another_base64_spelling", kind="grant", grant=G_RESPELLED, action=act(),
+    issued_at=PURCHASE, agent_did=A.did, since="0.5.0", expect=["VIOLATED", "bad_signature"])
+
+PARENT_RESPELLED = {**PARENT, "signature": PARENT["signature"][:-3]
+                    + _B64[_B64.index(PARENT["signature"][-3]) | 0b1000] + "=="}
+assert base64.b64decode(PARENT_RESPELLED["signature"]) == base64.b64decode(PARENT["signature"])
+add("subdelegation_parent_signature_in_another_base64_spelling", kind="chain",
+    receipt=chain_receipt(CHILD_OK), grants=[PARENT_RESPELLED, CHILD_OK], since="0.5.0",
+    expect=["VIOLATED", "bad_signature"])
+
+# evidence.witness_signatures is outside the signed bytes and the digest (the
+# canonical form is shared with receipts, which are co-signed after signing).
+# A grant has no such member.
+G_CARRIER = {**G, "evidence": {"witness_signatures": [{"anything": "nothing signs this"}]}}
+add("unsigned_witness_signatures_member", kind="grant", grant=G_CARRIER, action=act(),
+    issued_at=PURCHASE, agent_did=A.did, since="0.5.0", expect=["VIOLATED", "malformed"])
+
+# An initial-bind grant signed with a real scope still authorizes nothing (§3.0),
+# so nothing can be delegated from it.
+BIND_SCOPED = sign_grant(P, {**{k: v for k, v in PARENT.items() if k not in ("signature", "grant_id")},
+                            "initial_bind": True, "human_summary": "Initial bind, with a scope."})
+CHILD_OF_BIND = sub(A, A2, BIND_SCOPED)
+add("subdelegation_from_an_initial_bind", kind="chain", receipt=chain_receipt(CHILD_OF_BIND),
+    grants=[BIND_SCOPED, CHILD_OF_BIND], since="0.5.0",
+    expect=["VIOLATED", "initial_bind_authorizes_nothing"])
+
+# Hour 24 is not an RFC 3339 hour. Whether a runtime's own date parser accepts
+# it must not decide a verdict.
+G_HOUR_24 = sign_grant(P, {**{k: v for k, v in G.items() if k not in ("signature", "grant_id")},
+                          "not_after": "2026-06-30T24:00:00Z"})
+add("timestamp_hour_24", kind="grant", grant=G_HOUR_24, action=act(), issued_at=PURCHASE,
+    agent_did=A.did, since="0.5.0", expect=["VIOLATED", "malformed"])
 
 
 def main():

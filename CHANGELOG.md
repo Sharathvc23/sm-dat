@@ -4,23 +4,94 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [0.4.2] — unreleased
+## [0.5.0] — 2026-12-09
+
+Two-party grants: the grantee's acceptance and withdrawal, and renewal by the grantor. Plus the
+fixes of an independent review of the acceptance code. Nothing changes for a grant without
+renewal terms that is verified without asking for acceptances, except the tightenings listed
+under "Changed" and "Fixed".
 
 ### Added
 - **Grantee acceptance (SPEC §6.3, optional).** A grant carries the grantor's signature only.
-  When grantor and grantee have different owners, the grantee can now sign an acceptance of the
+  When grantor and grantee have different owners, the grantee can sign an acceptance of the
   exact grant: `dat-acceptance/0.1`, a separate object naming the grant's id and the digest of
-  the whole signed grant. New API: `accept_grant`, `verify_acceptance`,
+  the whole signed grant. API: `accept_grant`, `verify_acceptance`,
   `verify_authority_chain_accepted`, `grant_digest`, `AcceptanceRefused`, `ACCEPTANCE_VERSION`.
-  `verify_authority_chain_accepted` runs `verify_authority_chain` unchanged and then requires a
-  verifying acceptance, made no later than the action, for every grant on a walked path
-  (initial-bind grants need none). New reasons: `INDETERMINATE(acceptance_unknown)` when no
-  acceptance is held, and `VIOLATED` with `acceptance_malformed`, `acceptance_grant_mismatch`,
-  `acceptance_bad_signature` or `acceptance_not_yet`. The envelope, `verify_grant` and
-  `verify_authority_chain` are unchanged, and the `dat/0.1` corpus is byte-identical. 24 vectors
-  in `vectors/dat/0.1-acceptance/` (SPEC §12.2), reproducible by
-  `vectors/_generate_acceptance.py`. Not included: withdrawing or renewing an acceptance, and a
-  post-quantum signature on one.
+  `verify_authority_chain_accepted` runs `verify_authority_chain` unchanged and then requires,
+  for every grant on a walked path (initial-bind grants need none), an acceptance that counts
+  and was made no later than the action; otherwise `INDETERMINATE(acceptance_unknown)`.
+  `verify_acceptance` answers for one object: `VIOLATED` with `acceptance_malformed`,
+  `acceptance_grant_mismatch`, `acceptance_bad_signature`, `acceptance_not_yet` or
+  `acceptance_instant_malformed`.
+- **Grantee withdrawal (SPEC §6.3).** `dat-withdrawal/0.1`: the grantee's signed statement
+  that from `withdrawn_at` on it does not act under one exact grant, with a `reason`
+  (`declined`, `ended`, `key_compromise`, `superseded`, `terms_disputed`). API:
+  `withdraw_from_grant`, `verify_withdrawal`, `WITHDRAWAL_VERSION`, `WITHDRAWAL_REASONS`, and
+  `verify_authority_chain_accepted(..., withdrawals=)`. A withdrawal that counts, made no later
+  than the action, is `VIOLATED(acceptance_withdrawn)`. Only the grantee can withdraw; it is
+  final for that grant; actions before it stay authorized. New reasons for one object:
+  `withdrawal_malformed`, `withdrawal_grant_mismatch`, `withdrawal_bad_signature`.
+- **Renewal (SPEC §7.1, optional).** A grant may carry renewal terms in its signed
+  `extensions` (`stellarminds.ai.renewal`: interval and grace, in seconds). It then stands for
+  its first interval, and after that only as far as a `dat-renewal/0.1` object signed by its
+  grantor reaches (at most one interval each), plus the grace period. API: `renewal_terms`,
+  `build_grant(..., renewal=)`, `renew_grant`, `verify_renewal`, `grant_stands_until`,
+  `RenewalRefused`, `RENEWAL_VERSION`, `RENEWAL_EXTENSION_KEY`, and `renewals=` on
+  `verify_grant`, `verify_authority_chain`, `verify_authority_chain_trace` and
+  `make_dat_verifier`. The check is in the verifier core (§5.1 step 4a, and §6.2 step 8a for
+  every ancestor): a grant with terms that no held renewal keeps standing at the action's time
+  is `INDETERMINATE(renewal_unknown)`; malformed terms are `VIOLATED(renewal_terms_malformed)`.
+  New reasons for one renewal: `renewal_malformed`, `renewal_grant_mismatch`,
+  `renewal_exceeds_interval`, `renewal_bad_signature`, `renewal_not_required`.
+  **Verifiers before 0.5.0 ignore the terms** and treat such a grant as standing until
+  `not_after`: upgrade verifiers before issuing grants that rely on renewal.
+- Corpora: 59 vectors in `vectors/dat/0.1-acceptance/` (SPEC §12.2) and 52 in
+  `vectors/dat/0.1-renewal/` (§12.3), reproducible by `vectors/_generate_acceptance.py` and
+  `vectors/_generate_renewal.py`; five new vectors in `vectors/dat/0.1/`, marked
+  `since: "0.5.0"`. The existing 66 are byte-identical. Examples:
+  `examples/grantee_acceptance.py`, `examples/renewal.py`.
+
+### Changed
+- **Objects that do not count are passed over** by `verify_authority_chain_accepted` (and by
+  the renewal check). A forged, altered or misfiled acceptance, withdrawal or renewal cannot
+  stand in for a genuine one, cannot end a grant, and cannot hide a genuine object that is also
+  held. `acceptances` may be a list, or a map whose values are acceptances or lists of them;
+  the key an object is filed under carries no meaning. Any acceptance made before the action is
+  enough, so a grantee that accepts again later does not invalidate earlier actions.
+- **`VIOLATED` outranks `INDETERMINATE` across the grants of a chain** in
+  `verify_authority_chain_accepted`, as in §5.3: a withdrawal on one grant is reported even when
+  another grant has no acceptance.
+- **A revocation checker that raises is `INDETERMINATE(revocation_unknown)`.** `verify_grant`
+  used to let the exception out, and the chain walk turned it into
+  `VIOLATED(malformed_grant)`, blaming the grant for the verifier's own outage.
+- **Nothing is delegated from an initial-bind grant.** One signed with a real scope was
+  neutral as a cited grant and refused alone, but lent its scope to a child. A child of an
+  initial-bind grant is now `VIOLATED(initial_bind_authorizes_nothing)` (SPEC §6.2 step 5a).
+- `accept_grant` and `withdraw_from_grant` refuse a grant to oneself (`self_grant`), and an
+  empty `accepted_at` / `withdrawn_at` is an error instead of meaning "now".
+- A `pq_pin_new` pin is written only when the whole call succeeds: not by
+  `verify_authority_chain_accepted` returning anything but `SATISFIED`, and not by
+  `accept_grant`, `withdraw_from_grant` or `renew_grant` refusing. The accepted-chain check no
+  longer verifies each grant's signatures a second time.
+
+### Fixed
+- **A grant signature had 16 accepted spellings, and so 16 digests.** The check required the
+  base64 alphabet and padding but not that the unused bits of the last character be zero. The
+  digest of a grant covers the signature text, so anyone could re-spell a signed grant in
+  transit, with no key, and make a genuine acceptance or an ARP receipt's commitment miss it,
+  or present it as "two grants under one id". The signature must now be the one canonical
+  spelling, on the grant and on every ancestor; any other is `VIOLATED(bad_signature)`. One
+  check (`sm_dat.grant.signature_verifies`) now serves grants, acceptances, withdrawals and
+  renewals.
+- **A grant could carry content outside its signature.** The canonical form shared with ARP
+  receipts leaves `evidence.witness_signatures` out of the signed bytes and the digest. A grant
+  with that member is now `VIOLATED(malformed)`.
+- **Timestamps no longer depend on the interpreter's date parser.** Hour `24`, minute or
+  second `60` and offsets past `23:59` are refused by the RFC 3339 pattern itself.
+- CI's reproducibility check now also fails when a generator writes a vector file that was
+  never committed.
+
+## [0.4.2] — 2026-12-07
 
 ### Fixed
 - **Attenuation: a child could drop a list its parent sets.** `check_attenuation` read an

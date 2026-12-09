@@ -78,35 +78,74 @@ authority to a child, however well the child narrows. (`SPEC.md` §6.2 has the a
 The ARP bridge (`make_dat_verifier`) additionally binds the grantor to the receipt's
 `principal_did` before evaluating anything.
 
-## Two owners: the grantee accepts (optional)
+## Two owners: the grantee accepts, and can withdraw (optional)
 
 A grant is signed by the one who gives it. When the grantee is someone else's agent, that is
 half of an agreement: nothing shows the grantee saw the grant, or which terms it saw. The
-grantee can sign an **acceptance** of the exact grant, by digest. It is a separate object; the
-grant does not change, and verifiers that never ask for acceptances behave as before.
+grantee can sign an **acceptance** of the exact grant, by digest, and later a **withdrawal**
+from it. Both are separate objects; the grant does not change, and verifiers that never ask
+for them behave as before.
 
 ```python
-from sm_dat import accept_grant, verify_acceptance, verify_authority_chain_accepted
+from sm_dat import (accept_grant, verify_acceptance, verify_authority_chain_accepted,
+                    withdraw_from_grant)
 
 acceptance = accept_grant(hired_agent, grant)      # refuses a grant that does not verify,
                                                    # or one made out to someone else
 verify_acceptance(acceptance, grant, at="2026-04-10T19:00:00Z")      # -> Verdict
 
 # verify_authority_chain, and every grant the verdict rests on was accepted before the action
-v = verify_authority_chain_accepted(receipt, grants, {grant["grant_id"]: acceptance})
+v = verify_authority_chain_accepted(receipt, grants, [acceptance])
+
+# later: the hired agent stops acting under the grant, for good
+withdrawal = withdraw_from_grant(hired_agent, grant, reason="ended")
+v = verify_authority_chain_accepted(receipt, grants, [acceptance], withdrawals=[withdrawal])
 ```
 
-- An acceptance the verifier was not given is `INDETERMINATE(acceptance_unknown)`, not a
-  refusal. One that does not verify is `VIOLATED` (`acceptance_malformed`,
-  `acceptance_grant_mismatch`, `acceptance_bad_signature`, `acceptance_not_yet`).
+- No acceptance that counts is `INDETERMINATE(acceptance_unknown)`, not a refusal: one may
+  exist that the verifier was not given.
+- A withdrawal made before the action is `VIOLATED(acceptance_withdrawn)`. Only the grantee
+  can withdraw, it is final for that grant, and actions taken before it stay authorized.
+- Forged, altered or misfiled objects are passed over. They cannot stand in for an
+  acceptance, end a grant, or hide a genuine object that is also held.
 - A grantor that re-signs different terms under the same `grant_id` is caught: the acceptance
   is for other bytes.
 - Acceptance never rescues a chain. A chain that is `VIOLATED` or `INDETERMINATE` stays so.
-- Not in this revision: withdrawing or renewing an acceptance, and a post-quantum signature
-  on it. `accepted_at` is the grantee's own claim.
+- `accepted_at` and `withdrawn_at` are the grantee's own claims. Neither object carries a
+  post-quantum signature in this revision.
 
 `SPEC.md` §6.3 has the rules; [`examples/grantee_acceptance.py`](./examples/grantee_acceptance.py)
 runs them.
+
+## A grant that must be kept alive: renewal (optional)
+
+Revocation only works if the bad news arrives: a verifier that never hears of it goes on
+accepting until `not_after`. A grant can instead say that it stands only while its grantor
+keeps **renewing** it. If the grantor stops, the grant runs out by itself.
+
+```python
+from sm_dat import build_grant, renew_grant, renewal_terms, sign_grant, verify_grant
+
+grant = sign_grant(principal, build_grant(
+    ..., renewal=renewal_terms(interval_seconds=86400, grace_seconds=3600)))
+
+renewal = renew_grant(principal, grant)            # the grantor signs one per interval
+
+v = verify_grant(grant, action, issued_at, agent_did=agent.did, renewals=[renewal])
+```
+
+- The grant stands for its first interval without a renewal, then as far as the renewals the
+  verifier holds reach, plus the grace period. Past that it is
+  `INDETERMINATE(renewal_unknown)`: the grantor may have renewed and the verifier not been
+  given it. It is never `SATISFIED`.
+- Only the grantor's signature renews, one renewal reaches at most one interval, and renewal
+  never outlasts `not_after`. In a chain every grant with terms needs its own grantor's renewal.
+- `grant_stands_until(grant, renewals, at=...)` tells the grantor when to renew by.
+- **Verifiers before 0.5.0 ignore renewal terms** and treat the grant as standing until
+  `not_after`. Upgrade verifiers before issuing such grants, and keep `not_after` no further
+  out than you could live with on an old verifier.
+
+`SPEC.md` §7.1 has the rules; [`examples/renewal.py`](./examples/renewal.py) runs them.
 
 ## Post-quantum signatures (optional)
 

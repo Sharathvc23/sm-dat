@@ -24,11 +24,15 @@ except _PackageNotFoundError:  # running from a source tree, not installed
 
 from .acceptance import (
     ACCEPTANCE_VERSION,
+    WITHDRAWAL_REASONS,
+    WITHDRAWAL_VERSION,
     AcceptanceRefused,
     accept_grant,
     grant_digest,
     verify_acceptance,
     verify_authority_chain_accepted,
+    verify_withdrawal,
+    withdraw_from_grant,
 )
 from .bridge import make_dat_verifier
 from .grant import (
@@ -54,6 +58,15 @@ from .pq import (
     is_issuer_aware,
     pq_available,
     pq_issuer_key_resolver,
+)
+from .renewal import (
+    RENEWAL_EXTENSION_KEY,
+    RENEWAL_VERSION,
+    RenewalRefused,
+    grant_stands_until,
+    renew_grant,
+    renewal_terms,
+    verify_renewal,
 )
 from .revocation import StaticRevocationList
 from .verify import (
@@ -92,6 +105,18 @@ __all__ = [
     "grant_digest",
     "verify_acceptance",
     "verify_authority_chain_accepted",
+    "WITHDRAWAL_REASONS",
+    "WITHDRAWAL_VERSION",
+    "verify_withdrawal",
+    "withdraw_from_grant",
+    # renewal (SPEC §7.1)
+    "RENEWAL_EXTENSION_KEY",
+    "RENEWAL_VERSION",
+    "RenewalRefused",
+    "grant_stands_until",
+    "renew_grant",
+    "renewal_terms",
+    "verify_renewal",
     "check_attenuation",
     "parse_rfc3339",
     "LedgerContext",

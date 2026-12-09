@@ -1,0 +1,52 @@
+{
+  "expect": [
+    "VIOLATED",
+    "renewal_grant_mismatch"
+  ],
+  "grant": {
+    "authorization_ceremony": null,
+    "delegation": {
+      "max_depth": 4,
+      "parent_grant_id": null
+    },
+    "extensions": {
+      "stellarminds.ai.renewal": {
+        "grace_seconds": 3600,
+        "interval_seconds": 86400,
+        "v": 1
+      }
+    },
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:84fb8339994337d0",
+    "grantee_did": "did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "human_summary": "Buy movie tickets, <=$50 each, renewed daily.",
+    "issued_at": "2026-04-01T00:00:00Z",
+    "not_after": "2026-06-30T23:59:59Z",
+    "not_before": "2026-04-01T00:00:00Z",
+    "revocation": null,
+    "scope": {
+      "action_categories": [
+        "purchase"
+      ],
+      "predicate": null,
+      "stateful": {},
+      "stateless": {
+        "amount_cents_per_action_max": 5000,
+        "amount_currency": "USD"
+      }
+    },
+    "signature": "6T1qnAfxI/GNO7qt3vyNyH6yR91tsfpPqEwGyQ4brxW7MrMaVuTQ0vMWHqmVLlFs4fySUSmcgIqaRknboj9iBw==",
+    "version": "dat/0.1"
+  },
+  "kind": "renewal",
+  "name": "renewal_for_another_grant",
+  "renewal": {
+    "grant_digest": "sha256:743886de93c8f4a291a3a26e8fa35b57c7fd87df253e215f9cac7b4a75f3f349",
+    "grant_id": "dat:did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX:236fc16092c3271d",
+    "grantor_did": "did:key:z6Mkon3Necd6NkkyfoGoHxid2znGc59LU3K7mubaRcFbLfLX",
+    "renewed_at": "2026-04-01T23:00:00Z",
+    "signature": "dkxA6JkVVcc+GcMqsNYQbW5Cexb5RpZnJAsgBC4Wfy7MoFvJp4BnOfIejdak+t0nw6YC2KMNW+/IET/ykMHQAQ==",
+    "valid_until": "2026-04-02T23:00:00Z",
+    "version": "dat-renewal/0.1"
+  }
+}

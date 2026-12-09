@@ -618,3 +618,47 @@ def test_hostile_container_values_never_raise(member: str, value: Any) -> None:
     # flipping a byte never leaves an accepted, "verified" grant
     tampered = forge(hybrid(P, KEYS["P"]), P, flip_pq_signature)
     assert not verify(tampered).ok
+
+
+# ── signing-side and accepted-chain pins (review 2026-12) ─────────────
+
+
+def test_an_accepted_chain_pins_only_when_its_own_verdict_is_satisfied() -> None:
+    from sm_dat import accept_grant, verify_authority_chain_accepted
+
+    resolver = resolver_for((P, KEYS["P"]), (A, KEYS["A"]))
+    root = hybrid(P, KEYS["P"])
+    kid = child_of(root, signer=KEYS["A"])
+    options = dict(pq_policy="pq-required", pq_key_resolver=resolver, pq_pin_new=True)
+    acc_root = accept_grant(A, root, accepted_at="2026-04-01T00:00:00Z", pq_policy="classical")
+    acc_kid = accept_grant(A2, kid, accepted_at="2026-04-01T00:00:00Z", pq_policy="classical")
+
+    s = store()
+    unknown = verify_authority_chain_accepted(receipt(kid), grants(root, kid), [acc_root],
+                                              pq_binding_store=s, **options)
+    assert (unknown.status, unknown.reason) == ("INDETERMINATE", "acceptance_unknown")
+    assert s.get(P.did) is None and s.get(A.did) is None      # nothing pinned on "unknown"
+
+    done = verify_authority_chain_accepted(receipt(kid), grants(root, kid), [acc_root, acc_kid],
+                                           pq_binding_store=s, **options)
+    assert done.ok and done.pq_status == "verified"
+    assert s.get(P.did) is not None and s.get(A.did) is not None
+    plain = verify_authority_chain(receipt(kid), grants(root, kid), pq_binding_store=store(), **options)
+    assert done == plain
+
+
+def test_a_refused_signing_leaves_no_pin() -> None:
+    from sm_dat import AcceptanceRefused, accept_grant, withdraw_from_grant
+
+    resolver = resolver_for((P, KEYS["P"]))
+    g = hybrid(P, KEYS["P"])
+    options = dict(pq_policy="pq-required", pq_key_resolver=resolver, pq_pin_new=True)
+    s = store()
+    for sign in (lambda: accept_grant(A2, g, pq_binding_store=s, **options),
+                 lambda: withdraw_from_grant(A2, g, reason="ended", pq_binding_store=s, **options),
+                 lambda: withdraw_from_grant(A, g, reason="bored", pq_binding_store=s, **options)):
+        with pytest.raises((AcceptanceRefused, ValueError)):
+            sign()
+        assert s.get(P.did) is None
+    accept_grant(A, g, pq_binding_store=s, **options)
+    assert s.get(P.did) is not None and s.get(P.did).kid == kid_of(KEYS["P"])  # type: ignore[union-attr]

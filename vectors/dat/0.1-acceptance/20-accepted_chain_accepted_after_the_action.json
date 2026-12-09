@@ -18,8 +18,8 @@
     }
   },
   "expect": [
-    "VIOLATED",
-    "acceptance_not_yet"
+    "INDETERMINATE",
+    "acceptance_unknown"
   ],
   "grants": [
     {
