@@ -474,6 +474,111 @@ A chain is only as trustworthy as its weakest link: attenuation-only checking (n
 says nothing about whether an ancestor is real, belongs to this delegation relationship, was
 valid at the time, or had already been revoked.
 
+### 6.3 Grantee acceptance (optional)
+
+A DAT carries one signature, the grantor's. The grantee is only named in it. That is enough when
+both keys belong to one owner (a principal and its own agent). When the grantee belongs to
+someone else (an agent hired by another owner's agent), the grant alone says "I let this agent
+act for me" and nothing about whether that agent agreed, or which terms it saw.
+
+An **acceptance** is the grantee's signed statement that it has seen one exact grant and agrees
+to act under it. It is OPTIONAL and it is a separate object:
+
+```json
+{
+  "version": "dat-acceptance/0.1",
+  "grant_id": "dat:did:key:z6Mki...:movies-budget-grant-q2",
+  "grant_digest": "sha256:9f2c...",
+  "grantee_did": "did:key:z6Mktw...",
+  "accepted_at": "2026-04-01T00:05:00Z",
+  "signature": "pX3k..."
+}
+```
+
+All six members are REQUIRED, all are strings, and there are no others.
+
+| Member | Value |
+|--------|-------|
+| `version` | `dat-acceptance/0.1` |
+| `grant_id` | the accepted grant's `grant_id` |
+| `grant_digest` | `sha256:` and the lowercase hex SHA-256 of the JCS form of the **whole signed grant**, `signature` and any `extensions` included. It is the `dat_digest` an ARP `authority_granted` receipt commits to (§9.1) |
+| `grantee_did` | the accepted grant's `grantee_did` |
+| `accepted_at` | RFC 3339 with an offset: when the grantee accepted |
+| `signature` | as in §8, by the **grantee's** key: remove `signature`, canonicalize with JCS, Ed25519-sign, canonical base64. The key rules of §8 step 4 apply to the grantee key |
+
+**The envelope does not change.** Nothing is added to the grant: its bytes, its signature and its
+digest are what they were, and a `dat/0.1` verifier that never asks for an acceptance behaves as
+before. The acceptance travels next to the grant, by whatever means the grant travels. It is not
+a secret; anyone may hold a copy.
+
+**Before signing**, the grantee MUST check that the grant verifies (§5.1 steps 1–2) and that it
+is the `grantee_did`. Whether the terms are ones it wants is its own decision. `accept_grant`
+refuses (`AcceptanceRefused`, carrying the verdict) a grant that does not verify or that names
+another grantee.
+
+**Verifying one acceptance against one grant** (`verify_acceptance(acceptance, grant, at=None)`),
+in order, first failure wins:
+
+1. The grant's structure and signatures verify (§5.1 steps 1–2), else that verdict is returned
+   unchanged. An acceptance of a grant that does not verify proves nothing.
+2. The acceptance is an object with exactly the six members above, all strings; `version` is
+   `dat-acceptance/0.1`; `grant_digest` is `sha256:` and 64 lowercase hex digits; `accepted_at`
+   is RFC 3339 with an offset. Else `VIOLATED(acceptance_malformed)`.
+3. `grant_id` is the grant's, `grant_digest` is the digest of the grant as presented, and
+   `grantee_did` is the grant's `grantee_did`. Else `VIOLATED(acceptance_grant_mismatch)`.
+4. The signature verifies under `grantee_did`. Else `VIOLATED(acceptance_bad_signature)`.
+5. If the caller gave an instant `at`: `accepted_at` is not later than `at`, compared as
+   instants. Else `VIOLATED(acceptance_not_yet)`. (An `at` that is not RFC 3339 with an offset
+   is `VIOLATED(malformed)`.)
+
+Otherwise `SATISFIED(ok)`. The check never raises on a malformed acceptance or grant.
+
+**Requiring acceptance on a chain**
+(`verify_authority_chain_accepted(receipt, grants, acceptances, ...)`). `acceptances` maps
+`grant_id` to the one acceptance the verifier holds for it.
+
+1. Run §5.3 with the §6.2 walk, unchanged. If the result is not `SATISFIED`, return it as it is.
+   Acceptance never turns a refusal or an `INDETERMINATE` into anything else, and a verifier
+   MUST NOT look at acceptances to excuse one.
+2. For every `authority_chain` entry, for every grant on its walked path from leaf to root,
+   except initial-bind grants (§3.0, which authorize nothing):
+   - no acceptance is held for the grant ⇒ `INDETERMINATE(acceptance_unknown)`. One may exist
+     that this verifier was not given, so this is missing data, not a refusal (§5.2);
+   - the acceptance held does not verify against that grant at `at` = the receipt's
+     `issued_at` ⇒ the `VIOLATED` verdict of the list above.
+3. Otherwise the chain's own `SATISFIED` verdict.
+
+The first grant that falls short decides, in `authority_chain` order and leaf first. Whether a
+relying party requires acceptance at all is its policy: `verify_authority_chain` does not, and
+its verdicts are unchanged.
+
+**What an acceptance adds.** On a chain that verifies, each grantee has already signed something
+that names its grant: the actor signed the receipt, and each intermediate signed the child grant.
+Those signatures name a `grant_id`. They do not say which bytes. A grantor can sign two grants
+under one `grant_id`, show the narrow one to the grantee and the wide one to a relying party; an
+acceptance commits to the digest, so the two cannot be swapped (vector 04). It also exists before
+any action does: a grantor can ask for it before it hands over work, and a relying party can see
+that both sides agreed on the same terms beforehand.
+
+**What it does not do.**
+
+- `accepted_at` is the grantee's own claim, like every timestamp here. A grantee can write an
+  earlier time than the true one. Evidence of when an acceptance existed comes from outside it
+  (for example an ARP receipt or a log entry that commits to it).
+- An acceptance cannot be withdrawn, renewed or made conditional in this revision. A grantee
+  that wants out stops acting; the grant ends through its `not_after` or through revocation
+  (§7). A grantor that wants the grantee to be able to end it MAY name `grantee` in
+  `revocation.revocable_by`; who may sign a revocation list is still the revocation checker's
+  to enforce (§7).
+- It carries no post-quantum signature. The policy of §8.1 applies to the grant that an
+  acceptance is checked against, not to the acceptance's own signature.
+- It says nothing about the grant's scope, window or revocation: those are §5 and §6.2, which
+  run first.
+
+The signed bytes of an acceptance cannot be taken for a grant or a receipt: a grant requires
+`version: dat/0.1` and members an acceptance does not have, and the acceptance check requires
+exactly its six.
+
 ---
 
 ## 7. Revocation
@@ -880,6 +985,10 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 | `check_attenuation(child, parent)` | §6.1: a child grant may only narrow — every scope dimension, both window ends, currency, predicate and `max_depth`. |
 | `StaticRevocationList(entries, *, fetched_at, max_age_seconds=86400)` | A revocation checker over a fetched list: revoked / known-live / **stale ⇒ None (INDETERMINATE)**. |
 | `build_initial_bind(...)` | §3.3: the principal↔agent binding grant — authorizes nothing by itself. |
+| `accept_grant(grantee, grant, *, accepted_at=None, pq_policy=...)` | §6.3: the grantee checks the grant and signs an acceptance of it. Raises `AcceptanceRefused` (with the verdict) for a grant that does not verify or names another grantee. |
+| `verify_acceptance(acceptance, grant, *, at=None, pq_policy=...)` | §6.3: is this the grantee's acceptance of exactly this grant, made no later than `at`? → `Verdict`. |
+| `verify_authority_chain_accepted(receipt, grants, acceptances, ...)` | §6.3: `verify_authority_chain`, and every grant on a walked path has a verifying acceptance made no later than the action. Missing ⇒ `INDETERMINATE(acceptance_unknown)`. Same keyword options as `verify_authority_chain`. |
+| `grant_digest(grant)` | The `sha256:` digest an acceptance commits to: `sm_arp.dat_digest` over the whole signed grant. |
 | `Verdict` | `{status, reason, grant_id, detail}` — never a bare bool — plus the signature report of §8.1.4 (`classical_ok`, `pq_present`, `pq_status`, `pq_reason`, `pq_detail`, `pq_key_source`, `pq_pin_required`, `pq_grants`, and the `pq_verified` property: `True` verified under a key the verifier vouches for, `False` failed, `None` not checked or verified only under an inline key). The report fields do not take part in equality. |
 
 Every verify entry point above (`verify_grant`, `verify_authority_chain`,
@@ -965,6 +1074,30 @@ ML-DSA signing is randomized, so these files are not reproducible byte for byte:
 `vectors/_generate_pq.py` writes only missing files (`--force` re-signs all of them), and tests
 read the committed files.
 
+### 12.2 Grantee acceptance corpus
+
+Acceptance (§6.3) has its own corpus, `vectors/dat/0.1-acceptance/`, so that the `dat/0.1` corpus
+stays byte-identical and a verifier that does not implement acceptance is not asked to run it.
+Two shapes, each with `expect: [status, reason]`:
+
+- `kind: "acceptance"` — `{grant, acceptance, at}`: the verdict of checking one acceptance
+  against one grant at the instant `at` (`null` for no instant).
+- `kind: "accepted_chain"` — `{receipt, grants, acceptances}`: the verdict of the chain check
+  that requires acceptance.
+
+Coverage: a valid acceptance, with and without an instant, and at the instant itself written
+with another offset; signed by another key; made by a third party under its own name; of a grant
+re-signed with different terms under the same `grant_id`; of another grant; made after the
+instant; wrong `version`; an extra member; a missing member; `accepted_at` without an offset; a
+grant that does not verify; the signature in a non-canonical base64 spelling; an unreadable
+instant. Chains: every grant accepted; a single root grant; the leaf's or an
+ancestor's acceptance not held (`INDETERMINATE(acceptance_unknown)`); a forged leaf acceptance;
+accepted after the action; a chain that is `VIOLATED` without regard to acceptances, with and
+without them; an initial-bind grant, which needs none.
+
+Ed25519 signing is deterministic, so `vectors/_generate_acceptance.py` reproduces these files
+byte for byte, and CI checks that it does.
+
 ---
 
 ## 13. Deferred to `0.2`
@@ -972,7 +1105,8 @@ read the committed files.
 Full predicate (CEL) annex + a reference evaluator (the injection seam ships in `0.1`;
 [`docs/predicate-annex.md`](docs/predicate-annex.md) is draft) · WebAuthn/passkey
 `authorization_ceremony` normalization · distributed/transparency-log revocation ·
-cross-currency grants · normative freeze in lockstep with ARP v0.2.
+cross-currency grants · withdrawing, renewing and post-quantum signing of a grantee acceptance
+(§6.3) · normative freeze in lockstep with ARP v0.2.
 
 (The ARP-side `dat_grant_id` bridge is implemented in `sm-arp` — `dat_digest`,
 `dat_grant_payload`, and `verify_authority_chain(..., dats=, dat_verifier=)`; §9.1. The
