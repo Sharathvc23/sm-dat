@@ -553,7 +553,7 @@ def test_each_link_with_terms_needs_its_own_grantors_renewal():
     rc = renew_grant(A, child, renewed_at="2026-04-01T23:30:00Z")
     receipt = _receipt(child, B, "2026-04-02T12:00:00Z")
     assert verify_authority_chain(receipt, grants, renewals=[rp, rc]).ok
-    assert verify_authority_chain(receipt, grants, renewals=iter([rc, rp])).ok
+    assert verify_authority_chain(receipt, grants, renewals=(rc, rp)).ok
     for held in ([rp], [rc], []):
         verdict = verify_authority_chain(receipt, grants, renewals=held)
         assert (verdict.status, verdict.reason) == LAPSED
@@ -595,11 +595,16 @@ def test_the_trace_shows_which_grant_lapsed():
 # ── HELD ──────────────────────────────────────────────────────────────
 
 
-def test_renewals_are_held_as_any_iterable_or_a_mapping_never_text():
+def test_renewals_are_held_as_a_list_a_mapping_or_one_object_never_text():
     g, r = _renewed()
     when = "2026-04-02T12:00:00Z"
-    for held in ([r], (r,), {r["grant_id"]: r}, {"anything": r}, iter([r]), (x for x in [r])):
+    for held in ([r], (r,), {r["grant_id"]: r}, {"anything": r}, {"k": [r]}, r, {"k": r}.values()):
         assert _at(g, when, held) == (SATISFIED, "ok")
+    for one_shot in (iter([r]), (x for x in [r])):
+        with pytest.raises(TypeError, match="one-shot iterator"):
+            _at(g, when, one_shot)
+        with pytest.raises(TypeError, match="one-shot iterator"):
+            grant_stands_until(g, one_shot, at=when)
     for none in (None, [], {}, ()):
         assert _at(g, when, none) == LAPSED
     for text in ("renewals", b"renewals", bytearray(b"renewals")):
@@ -643,7 +648,7 @@ def test_the_arp_bridge_enforces_renewal():
     lapsed = check("2026-04-02T12:00:00Z")
     assert not lapsed.ok and lapsed.detail == "indeterminate:renewal_unknown"
     r = renew_grant(P, dat, renewed_at="2026-04-01T23:00:00Z")
-    assert check("2026-04-02T12:00:00Z", renewals=iter([r])).ok
+    assert check("2026-04-02T12:00:00Z", renewals=[r]).ok
     assert not check("2026-04-02T12:00:00Z", renewals=[_resign(X, r)]).ok
     with pytest.raises(TypeError, match="not text"):
         make_dat_verifier(renewals="renewals")

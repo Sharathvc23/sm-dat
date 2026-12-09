@@ -116,14 +116,49 @@ def renewal_span(renewal: Mapping[str, Any]) -> tuple[datetime, datetime] | None
     return renewed_at, valid_until
 
 
-def as_iterable(renewals: Any) -> Iterable[Any]:
-    """The renewals a caller holds, as an iterable. A mapping stands for its
-    values. Text is refused: iterating it would silently yield characters."""
-    if isinstance(renewals, str | bytes | bytearray):
-        raise TypeError("renewals must be an iterable of renewal objects, not text")
-    if isinstance(renewals, Mapping):
-        return renewals.values()
-    return renewals
+def held_objects(objects: Any, name: str) -> tuple[Any, ...]:
+    """Signed objects a caller holds (renewals, acceptances, withdrawals), read
+    once into a tuple. ``name`` is the argument's name, for the error message.
+
+    * ``None`` is "none held".
+    * A list, tuple or other re-readable collection gives its items.
+    * A mapping gives its values, and a value that is a list or tuple gives its
+      items (several objects filed under one key). The keys carry no meaning.
+    * One object passed on its own (a mapping with a string ``version``) is
+      that one object. Read as a mapping of objects its values would be strings
+      that count for nothing, and the object the caller handed over would be
+      dropped without a word.
+
+    Two arguments raise ``TypeError``, because each would make a held object go
+    unseen: text (iterating it yields characters), and a one-shot iterator such
+    as a generator. An iterator is empty the second time it is read, so one
+    reused for a second verification would hold nothing there, and a withdrawal
+    that goes unseen is a grant that wrongly stands.
+    """
+    if objects is None:
+        return ()
+    if isinstance(objects, str | bytes | bytearray):
+        raise TypeError(f"{name} must be a list or a mapping of objects, not text")
+    if isinstance(objects, Mapping):
+        if isinstance(objects.get("version"), str):
+            return (objects,)
+        held: list[Any] = []
+        for value in objects.values():
+            if isinstance(value, list | tuple):
+                held.extend(value)
+            else:
+                held.append(value)
+        return tuple(held)
+    try:
+        one_shot = iter(objects) is objects
+    except TypeError:
+        raise TypeError(f"{name} must be a list or a mapping of objects") from None
+    if one_shot:
+        raise TypeError(
+            f"{name} is a one-shot iterator, which is empty the second time it is "
+            "read; pass a list, a tuple or a mapping"
+        )
+    return tuple(objects)
 
 
 def renewed_until(

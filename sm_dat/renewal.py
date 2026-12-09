@@ -228,5 +228,5 @@ def grant_stands_until(
     terms = _renewal.parse_terms(raw)
     if terms is None:
         return None
-    held = () if renewals is None else tuple(_renewal.as_iterable(renewals))
+    held = _renewal.held_objects(renewals, "renewals")
     return min(_renewal.stands_until(grant, terms, held, moment), not_after)

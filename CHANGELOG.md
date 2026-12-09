@@ -52,6 +52,13 @@ under "Changed" and "Fixed".
   `examples/grantee_acceptance.py`, `examples/renewal.py`.
 
 ### Changed
+
+- **Held objects are passed as a list, a mapping, or one object.** `renewals=`,
+  `acceptances` and `withdrawals=` are read once into a tuple by one rule. A single
+  object passed on its own is that object (read as a mapping of objects it would have
+  been dropped). Text and a one-shot iterator such as a generator raise `TypeError`:
+  an iterator reused for a second verification is empty there, and a withdrawal that
+  goes unseen is a grant that wrongly stands.
 - **Objects that do not count are passed over** by `verify_authority_chain_accepted` (and by
   the renewal check). A forged, altered or misfiled acceptance, withdrawal or renewal cannot
   stand in for a genuine one, cannot end a grant, and cannot hide a genuine object that is also

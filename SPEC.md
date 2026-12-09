@@ -611,8 +611,11 @@ before accepting (`withdraw_from_grant` refuses the same grants).
 
 **Requiring acceptance on a chain**
 (`verify_authority_chain_accepted(receipt, grants, acceptances, withdrawals=None, ...)`).
-`acceptances` and `withdrawals` are the objects the verifier holds, for any grants: a list, or
-a map whose values are objects or lists of objects. How they are filed carries no meaning. Each
+`acceptances` and `withdrawals` are the objects the verifier holds, for any grants: a list, a
+map whose values are objects or lists of objects, or one object. How they are filed carries no
+meaning. The reference implementation refuses text and a one-shot iterator (a generator) with a
+`TypeError`: an iterator used for a second verification is empty there, and a withdrawal that
+goes unseen is a grant that wrongly stands. Each
 object names its grant, and that is what is checked. An object **counts** for a grant when the
 single-object check above (without `at`) is `SATISFIED` for that grant.
 
@@ -776,9 +779,10 @@ fail closed treat it as they treat every `INDETERMINATE`.
   has run out is reported as that, and the revocation checker is not asked.
 
 A verifier passes the renewals it holds as `renewals=` to `verify_grant`,
-`verify_authority_chain`, `verify_authority_chain_trace` and `make_dat_verifier`: a list, or a
-map whose values are renewals. One collection serves every grant, since each renewal names its
-grant. `grant_stands_until(grant, renewals, at=...)` gives the instant up to which the held
+`verify_authority_chain`, `verify_authority_chain_trace` and `make_dat_verifier`: a list, a
+map whose values are renewals, or one renewal. One collection serves every grant, since each
+renewal names its grant. Text and a one-shot iterator (a generator) are refused with a
+`TypeError`, as for acceptances and withdrawals (§6.3). `grant_stands_until(grant, renewals, at=...)` gives the instant up to which the held
 renewals keep a grant standing (never past `not_after`), which is when the grantor has to have
 renewed by.
 

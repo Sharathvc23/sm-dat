@@ -31,6 +31,7 @@ from typing import Any
 
 from sm_arp import Identity, dat_digest, now_iso
 
+from ._renewal import held_objects
 from .grant import sign_detached, signature_verifies
 from .verify import (
     INDETERMINATE,
@@ -347,26 +348,6 @@ def _not_accepted(grant: dict[str, Any], acceptances: tuple[Any, ...], at: datet
     return found
 
 
-def _held(objects: Any, name: str) -> tuple[Any, ...]:
-    """Caller-held objects as a tuple. ``None`` is none. A mapping stands for its
-    values, and a value that is a list or tuple for its items (several objects
-    filed under one key). Text is refused, since iterating it would silently
-    yield characters."""
-    if objects is None:
-        return ()
-    if isinstance(objects, str | bytes | bytearray):
-        raise TypeError(f"{name} must be a mapping or an iterable of objects, not text")
-    if not isinstance(objects, Mapping):
-        return tuple(objects)
-    held: list[Any] = []
-    for value in objects.values():
-        if isinstance(value, list | tuple):
-            held.extend(value)
-        else:
-            held.append(value)
-    return tuple(held)
-
-
 def verify_authority_chain_accepted(
     receipt: dict[str, Any],
     grants: dict[str, dict[str, Any]],
@@ -380,8 +361,11 @@ def verify_authority_chain_accepted(
     not withdrawn from it by then (SPEC §6.3).
 
     ``acceptances`` and ``withdrawals`` are the objects the verifier holds, for
-    any grants: an iterable of them, or a mapping whose values are objects or
-    lists of objects. How they are filed carries no meaning. Each object says
+    any grants: a list or tuple of them, a mapping whose values are objects or
+    lists of objects, or one object. Text and one-shot iterators (a generator)
+    raise ``TypeError``: an iterator reused for a second call would be empty
+    there, and a withdrawal that goes unseen is a grant that wrongly stands.
+    How they are filed carries no meaning. Each object says
     which grant it is for, and that is checked. ``options`` are those of
     :func:`sm_dat.verify_authority_chain`.
 
@@ -411,8 +395,8 @@ def verify_authority_chain_accepted(
     with its signature report. With ``pq_pin_new`` a pin is written only when
     that final verdict is ``SATISFIED``.
     """
-    held_acceptances = _held(acceptances, "acceptances")
-    held_withdrawals = _held(withdrawals, "withdrawals")
+    held_acceptances = held_objects(acceptances, "acceptances")
+    held_withdrawals = held_objects(withdrawals, "withdrawals")
     options, pin = split_pin(options)
     trace = verify_authority_chain_trace(receipt, grants, **options)
     verdict = trace.aggregate

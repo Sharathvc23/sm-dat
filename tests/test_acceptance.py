@@ -262,7 +262,8 @@ def test_how_acceptances_are_filed_carries_no_meaning():
     acc_parent, acc_child = acceptances[parent["grant_id"]], acceptances[child["grant_id"]]
     for held in ({parent["grant_id"]: acc_child, child["grant_id"]: acc_parent},
                  {"x": acc_parent, "y": acc_child}, [acc_child, acc_parent], (acc_parent, acc_child),
-                 iter([acc_parent, acc_child]), {child["grant_id"]: [acc_child, acc_parent]}):
+                 {"x": acc_parent, "y": acc_child}.values(),
+                 {child["grant_id"]: [acc_child, acc_parent]}):
         assert verify_authority_chain_accepted(receipt, grants, held).ok
 
 
@@ -486,9 +487,19 @@ def test_withdrawals_are_held_as_a_list_or_a_mapping_never_text():
     _parent, child, grants, acceptances = _delegation()
     receipt = _receipt(child, B)
     wd = withdraw_from_grant(B, child, reason="ended", withdrawn_at=WITHDRAWN)
-    for held in ([wd], (wd,), {child["grant_id"]: wd}, iter([wd])):
+    for held in ([wd], (wd,), {child["grant_id"]: wd}, {"any key": [wd]}, wd):
         assert verify_authority_chain_accepted(
             receipt, grants, acceptances, withdrawals=held).reason == "acceptance_withdrawn"
+    # A one-shot iterator would be empty on a second call, and the withdrawal
+    # would go unseen there. Refused on the first use too.
+    for one_shot in (iter([wd]), (w for w in [wd]), iter({"k": wd}.values())):
+        with pytest.raises(TypeError, match="one-shot iterator"):
+            verify_authority_chain_accepted(
+                receipt, grants, acceptances, withdrawals=one_shot)
+    with pytest.raises(TypeError, match="one-shot iterator"):
+        verify_authority_chain_accepted(receipt, grants, iter(list(acceptances.values())))
+    with pytest.raises(TypeError):
+        verify_authority_chain_accepted(receipt, grants, acceptances, withdrawals=7)
     for none in (None, [], {}, ()):
         assert verify_authority_chain_accepted(receipt, grants, acceptances, withdrawals=none).ok
     for text in ("withdrawals", b"withdrawals"):

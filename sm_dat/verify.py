@@ -349,9 +349,9 @@ def _ask_revocation(
 
 def _held_renewals(renewals: Iterable[Any] | None) -> tuple[Any, ...]:
     """The caller's ``renewals`` as a tuple: every grant in a chain is checked
-    against the same ones, so a one-shot iterator must not be used up by the
-    first. ``None`` is "none held". Text raises ``TypeError``."""
-    return () if renewals is None else tuple(_renewal.as_iterable(renewals))
+    against the same ones. ``None`` is "none held". Text and one-shot iterators
+    raise ``TypeError`` (:func:`sm_dat._renewal.held_objects`)."""
+    return _renewal.held_objects(renewals, "renewals")
 
 
 def _renewal_gate(
@@ -425,7 +425,8 @@ def verify_grant(
     (``verify_authority_chain``) resolves the root and applies the set there.
 
     ``renewals`` is the renewal objects the verifier holds (SPEC §7.1), for any
-    grants. It matters only for a grant that carries renewal terms: such a grant
+    grants: a list or tuple, a mapping whose values are renewals, or one
+    renewal (text and one-shot iterators raise ``TypeError``). It matters only for a grant that carries renewal terms: such a grant
     stands until its first deadline and after that only as far as a held renewal
     by its grantor reaches. Past that it is ``INDETERMINATE(renewal_unknown)``,
     with or without ``renewals``, because a renewal may exist that was not
