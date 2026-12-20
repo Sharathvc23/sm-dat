@@ -534,6 +534,25 @@ add("timestamp_hour_24", kind="grant", grant=G_HOUR_24, action=act(), issued_at=
     agent_did=A.did, since="0.5.0", expect=["VIOLATED", "malformed"])
 
 
+# --- the receipt's jurisdiction.action_locus (ARP §8) (0.6.0) -------------------
+# ARP carries where an action was performed on the receipt, not in the action, and
+# a current ARP verifier rejects an action with a jurisdiction member. A grant's
+# jurisdictions limit reads jurisdiction.action_locus; a jurisdiction member in the
+# action is still read, and every jurisdiction stated must be in the set.
+def locus_receipt(locus, **act_over):
+    return {"issuer_did": A.did, "issued_at": PURCHASE, "authority_chain": [G["grant_id"]],
+            "action": act(**act_over), "jurisdiction": {"action_locus": locus}}
+
+
+add("jurisdiction_action_locus_allowed", kind="chain", receipt=locus_receipt("US-MA"),
+    grants=[G], since="0.6.0", expect=["SATISFIED", "ok"])
+add("jurisdiction_action_locus_not_allowed", kind="chain", receipt=locus_receipt("US-CA"),
+    grants=[G], since="0.6.0", expect=["VIOLATED", "jurisdiction_not_allowed"])
+add("jurisdiction_action_locus_disagrees_with_action", kind="chain",
+    receipt=locus_receipt("US-CA", jurisdiction="US-MA"),
+    grants=[G], since="0.6.0", expect=["VIOLATED", "jurisdiction_not_allowed"])
+
+
 def main():
     for f in OUT.glob("*.json"):
         f.unlink()

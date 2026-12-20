@@ -389,6 +389,7 @@ def verify_grant(
     *,
     agent_did: str | None,
     receipt_id: str = "",
+    action_locus: Any = None,
     ledger_context: LedgerContext | None = None,
     revocation_checker: RevocationChecker | None = None,
     predicate_evaluator: PredicateEvaluator | None = None,
@@ -409,6 +410,14 @@ def verify_grant(
     keyword-only and has no default (0.3.0); a caller that genuinely does not
     know the actor may pass ``None`` and receives ``INDETERMINATE(grantee_unbound)``
     — never a silent pass.
+
+    ``action_locus`` is where the action was performed: the receipt's
+    ``jurisdiction.action_locus`` (ARP §8), which :func:`receipt_action_locus`
+    reads. A grant that sets ``jurisdictions`` is checked against it (SPEC §4.1).
+    ARP carries the jurisdiction on the receipt, not in ``action``, and a
+    current ARP verifier rejects an ``action`` with a ``jurisdiction`` member;
+    such a member is still read, for actions written before that, and when both
+    are stated each must be in the set.
 
     ``revocation_checker(grant_id, issued_at)`` returns True if revoked, False if
     known-live, or None if it cannot tell (→ INDETERMINATE). The revocation gate
@@ -458,7 +467,7 @@ def verify_grant(
     pq = PQContext.of(pq_policy, pq_key_resolver, pq_binding_store, pq_trust_inline_pub, pq_pin_new)
     verdict = _verify_grant(
         grant, action, issued_at, agent_did=agent_did, receipt_id=receipt_id,
-        ledger_context=ledger_context, revocation_checker=revocation_checker,
+        action_locus=action_locus, ledger_context=ledger_context, revocation_checker=revocation_checker,
         predicate_evaluator=predicate_evaluator, require_revocation_source=require_revocation_source,
         trusted_grantors=trusted_grantors, renewals=_held_renewals(renewals), pq=pq,
     )
@@ -481,6 +490,7 @@ def _verify_grant(
     *,
     agent_did: str | None,
     receipt_id: str,
+    action_locus: Any = None,
     ledger_context: LedgerContext | None,
     revocation_checker: RevocationChecker | None,
     predicate_evaluator: PredicateEvaluator | None,
@@ -579,7 +589,7 @@ def _verify_grant(
     # action. A value of the wrong type in either is VIOLATED(malformed), never
     # an exception (SPEC §5.1 step 1).
     try:
-        verdict = _scope_stateless(scope, action, v)
+        verdict = _scope_stateless(scope, action, v, action_locus)
     except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
         return v("malformed", f"scope or action value of the wrong type: {type(exc).__name__}")
     if verdict is not None:
@@ -656,7 +666,10 @@ def _verify_grant(
 
 
 def _scope_stateless(
-    scope: dict[str, Any], action: dict[str, Any], v: Callable[[str, str], Verdict]
+    scope: dict[str, Any],
+    action: dict[str, Any],
+    v: Callable[[str, str], Verdict],
+    action_locus: Any = None,
 ) -> Verdict | None:
     """Steps 6–7 (category, stateless constraints); ``None`` when they hold. May
     raise on a value of the wrong type, which the caller turns into a verdict."""
@@ -697,12 +710,26 @@ def _scope_stateless(
             return v("counterparty_not_allowed", _short(cp))
     juris = sl.get("jurisdictions")
     if juris:
-        aj = action.get("jurisdiction")
-        if isinstance(aj, dict):
-            aj = aj.get("region") or aj.get("code")
-        if aj not in juris:
-            return v("jurisdiction_not_allowed", _short(aj))
+        # The receipt's jurisdiction.action_locus (ARP §8), and a jurisdiction
+        # member inside the action as written before ARP verifiers rejected one.
+        # Every jurisdiction stated must be in the set; none stated is not in it.
+        legacy = action.get("jurisdiction")
+        if isinstance(legacy, dict):
+            legacy = legacy.get("region") or legacy.get("code")
+        stated = [aj for aj in (action_locus, legacy) if aj is not None] or [None]
+        for aj in stated:
+            if aj not in juris:
+                return v("jurisdiction_not_allowed", _short(aj))
     return None
+
+
+def receipt_action_locus(receipt: Any) -> Any:
+    """Where the action was performed: the receipt's ``jurisdiction.action_locus``
+    (ARP §8, an ISO 3166 code), or ``None`` when the receipt states none. Pass it
+    to :func:`verify_grant` as ``action_locus``; :func:`verify_authority_chain`
+    reads it from the receipt itself."""
+    jurisdiction = receipt.get("jurisdiction") if isinstance(receipt, dict) else None
+    return jurisdiction.get("action_locus") if isinstance(jurisdiction, dict) else None
 
 
 _REPR = reprlib.Repr()
@@ -1015,6 +1042,7 @@ def _trace_chain_entry(
         grant, receipt["action"], issued_at,
         agent_did=receipt.get("issuer_did"),
         receipt_id=receipt.get("receipt_id") or "",
+        action_locus=receipt_action_locus(receipt),
         ledger_context=ledger_context,
         revocation_checker=revocation_checker,
         predicate_evaluator=predicate_evaluator,

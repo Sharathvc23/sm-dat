@@ -22,7 +22,7 @@ from sm_arp import VerifyResult
 
 from .ledger import LedgerContext
 from .pq import PQKeyResolver, check_pq_args
-from .verify import SATISFIED, _held_renewals, verify_grant
+from .verify import SATISFIED, _held_renewals, receipt_action_locus, verify_grant
 
 if TYPE_CHECKING:
     from sm_signing import BindingStore
@@ -99,6 +99,7 @@ def make_dat_verifier(
             receipt.get("issued_at"),  # a missing or non-string value is VIOLATED(malformed)
             agent_did=receipt.get("issuer_did"),
             receipt_id=receipt.get("receipt_id") or "",
+            action_locus=receipt_action_locus(receipt),
             ledger_context=ledgers.get(grant_id) if isinstance(grant_id, str) else None,
             revocation_checker=revocation_checker,
             renewals=held_renewals,

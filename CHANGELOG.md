@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and this project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **A grant's `jurisdictions` limit reads the receipt's `jurisdiction.action_locus`** (SPEC
+  §4.1). ARP records where an action was performed on the receipt (ARP §8), not inside
+  `action`, and sm-arp 0.8.0 rejects an `action` with a member its schema does not define.
+  The verifier read only `action.jurisdiction`, so no receipt that current sm-arp accepts could
+  satisfy a grant that sets `jurisdictions`. `verify_authority_chain` and `make_dat_verifier`
+  now read `jurisdiction.action_locus` from the receipt. A `jurisdiction` member inside
+  `action` is still read, for actions written before; when both are stated, each must be in
+  the set.
+
+### Added
+- `verify_grant(..., action_locus=None)`: the receipt's `jurisdiction.action_locus`, for a
+  caller that verifies one grant against one receipt.
+- `receipt_action_locus(receipt)`: reads it from a receipt; `None` when the receipt states none.
+- Vectors `71`–`73` (`since: 0.6.0`): a jurisdiction read from the receipt, allowed, not
+  allowed, and disagreeing with the action's own `jurisdiction` member.
+
 ## [0.5.0] — 2026-12-09
 
 Two-party grants: the grantee's acceptance and withdrawal, and renewal by the grantor. Plus the

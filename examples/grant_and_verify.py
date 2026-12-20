@@ -39,22 +39,25 @@ def movie_grant() -> dict:
     ))
 
 
-def buy(cents: int, *, where: str = "domain:amctheatres.com", region: str = "US-MA") -> dict:
-    a = build_action(category="purchase", human_summary=f"{cents}c tickets",
-                     amount_cents=cents, currency="USD", counterparty_label=where)
-    a["jurisdiction"] = region
-    return a
+def buy(cents: int, *, where: str = "domain:amctheatres.com") -> dict:
+    return build_action(category="purchase", human_summary=f"{cents}c tickets",
+                        amount_cents=cents, currency="USD", counterparty_label=where)
+
+
+# Where the purchase happened. ARP carries it on the receipt as
+# jurisdiction.action_locus; verify_authority_chain reads it from there.
+LOCUS = "US-MA"
 
 
 def main() -> None:
     grant = movie_grant()
     print("grant            :", grant["grant_id"])
 
-    v = verify_grant(grant, buy(3000), WHEN, agent_did=AGENT.did)
+    v = verify_grant(grant, buy(3000), WHEN, agent_did=AGENT.did, action_locus=LOCUS)
     print("in-scope $30     :", v.status, f"({v.reason})")
     assert v.status == "SATISFIED"
 
-    v = verify_grant(grant, buy(9000), WHEN, agent_did=AGENT.did)
+    v = verify_grant(grant, buy(9000), WHEN, agent_did=AGENT.did, action_locus=LOCUS)
     print("over-cap $90     :", v.status, f"({v.reason})")
     assert v.status == "VIOLATED" and v.reason == "amount_cap_exceeded"
 
@@ -62,7 +65,7 @@ def main() -> None:
     self_grant = sign_grant(AGENT, build_grant(
         grantee_did=AGENT.did, action_categories=["purchase"],
         not_after="2026-06-30T23:59:59Z", human_summary="I authorize myself."))
-    v = verify_grant(self_grant, buy(3000), WHEN, agent_did=AGENT.did)
+    v = verify_grant(self_grant, buy(3000), WHEN, agent_did=AGENT.did, action_locus=LOCUS)
     print("self-grant       :", v.status, f"({v.reason})")
     assert v.status == "VIOLATED" and v.reason == "self_grant"
 
