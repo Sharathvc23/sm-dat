@@ -179,7 +179,15 @@ network. The normative `0.1` vocabulary:
 |-----------|-----------|
 | `amount_currency` + `amount_cents_per_action_max` | The action's amount MUST be in this currency and ≤ this cap. |
 | `counterparty_allowlist` | The action's counterparty MUST match ≥ 1 entry. Entry forms: `domain:<host>`, `did:<key>`, `merchant_category:<mcc>`. Empty/absent ⇒ no counterparty restriction. |
-| `jurisdictions` | The action's jurisdiction MUST be in this set (ISO 3166-2 codes). Absent ⇒ no jurisdiction restriction. |
+| `jurisdictions` | The action's jurisdiction MUST be in this set (ISO 3166-2 codes). Absent ⇒ no jurisdiction restriction. The action's jurisdiction is the ARP receipt's `jurisdiction.action_locus` (ARP §8). |
+
+**Where the jurisdiction is read.** ARP records where an action was performed on the receipt, as
+`jurisdiction.action_locus`, not inside `action`, and an ARP verifier rejects an `action` with a
+member its schema does not define. A verifier therefore reads `jurisdiction.action_locus` from the
+receipt under review. An action written before ARP verifiers rejected it may still carry a
+`jurisdiction` member inside `action` (a code, or an object with `region` or `code`); a verifier
+reads that too. Every jurisdiction stated MUST be in the set, and an action that states none is
+`VIOLATED(jurisdiction_not_allowed)`.
 
 All stateless constraints present MUST hold (AND). A constrained field that the action does not
 carry is a `VIOLATED` — fail closed, never assume. When the grant sets `amount_currency`, an action
@@ -254,13 +262,14 @@ against a defined action context. Rules:
 
 ## 5. Verification
 
-`verify_grant(dat, action, issued_at, *, agent_did, receipt_id="", ledger_context=None,
-revocation_checker=None, predicate_evaluator=None, require_revocation_source=False,
+`verify_grant(dat, action, issued_at, *, agent_did, receipt_id="", action_locus=None,
+ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False,
 trusted_grantors=None)` returns a **Verdict**: a status in `{SATISFIED, VIOLATED, INDETERMINATE}`
 plus a reason code. `agent_did` — the acting agent, i.e. the receipt's `issuer_did` — is
 **required**: a grant is a statement about a grantee, and a verdict that never compared the actor
 to the grantee vouches for nobody. A caller that does not know the actor passes `None` and gets
-`INDETERMINATE(grantee_unbound)`.
+`INDETERMINATE(grantee_unbound)`. `action_locus` is the receipt's `jurisdiction.action_locus`
+(§4.1); `verify_authority_chain` reads it from the receipt.
 
 Two relying-party switches tighten the defaults; neither loosens anything:
 
@@ -1182,7 +1191,8 @@ assert v.status == "SATISFIED"        # or VIOLATED / INDETERMINATE, with v.reas
 |---------|------|
 | `build_grant(...)` | Construct an unsigned envelope (validates structure). |
 | `sign_grant(grantor, grant, *, pq_signer=None, include_pq_pub=True)` | JCS-canonicalize + Ed25519-sign by the grantor. With `pq_signer` (an ML-DSA signer, or several, from the `pq` extra) the grant is hybrid (§8.1.3); without it the output is byte-for-byte what it always was. |
-| `verify_grant(grant, action, issued_at, *, agent_did, receipt_id="", ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | The §5 decision procedure → `Verdict`. `agent_did` is required (0.3.0). `renewals` is the renewals the verifier holds (§7.1). |
+| `verify_grant(grant, action, issued_at, *, agent_did, receipt_id="", action_locus=None, ledger_context=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | The §5 decision procedure → `Verdict`. `agent_did` is required (0.3.0). `action_locus` is the receipt's `jurisdiction.action_locus` (§4.1). `renewals` is the renewals the verifier holds (§7.1). |
+| `receipt_action_locus(receipt)` | The receipt's `jurisdiction.action_locus`, or `None` when it states none (§4.1). Never raises. |
 | `verify_authority_chain(receipt, grants, *, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | §5.3 multi-grant aggregation over a completed receipt, with the §6.2 chain walk per entry. Supersedes ARP's thinner same-named check for DAT-envelope grants (§9.1). |
 | `verify_authority_chain_trace(receipt, grants, ...)` | §5.3a: same aggregate plus the per-node `chains` trace. Same keyword options. |
 | `make_dat_verifier(*, ledger_contexts=None, revocation_checker=None, predicate_evaluator=None, require_revocation_source=False, trusted_grantors=None, renewals=None)` | §9: the `dat_verifier` callback for `sm_arp.verify_authority_chain`. Binds `grantor_did` to the receipt's `principal_did` before anything else. A DAT or receipt that is not an object, or a receipt without `action`, is a failure (`violated:malformed`), never an exception. |
@@ -1234,7 +1244,9 @@ Mirroring ARP's 22-vector approach — a JSON corpus, each vector `{grant, actio
 ledger_context?, expected_verdict, expected_reason}`, asserted byte-for-byte against the
 reference verifier. Minimum coverage for `0.1`:
 
-- one vector per stateless constraint, satisfied and violated;
+- one vector per stateless constraint, satisfied and violated; for `jurisdictions`, also read
+  from the receipt's `jurisdiction.action_locus`, allowed, not allowed, and disagreeing with a
+  `jurisdiction` member in the action;
 - per-period cap: under, at, over, **missing ledger ⇒ INDETERMINATE**, and the
   **same-`issued_at` tiebreak** decided deterministically both ways by `receipt_id`;
 - **self-grant** (`grantor_did == grantee_did`) ⇒ `VIOLATED(self_grant)`;
