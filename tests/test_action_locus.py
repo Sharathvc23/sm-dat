@@ -8,7 +8,6 @@ schema does not define. These tests use receipts that sm-arp itself accepts.
 from __future__ import annotations
 
 import pytest
-from arp_support import ISSUE_TAKES_JURISDICTION, issue_with_jurisdiction, resign_with_jurisdiction
 from sm_arp import (
     build_action,
     dat_grant_payload,
@@ -48,9 +47,9 @@ def _purchase(**extra):
 
 def _receipt(locus=None, **action_extra):
     """An ARP receipt citing DAT; ``locus`` goes in ``jurisdiction.action_locus``."""
-    return issue_with_jurisdiction(A, None if locus is None else {"action_locus": locus},
-                                   principal_did=P.did, issued_at=WHEN,
-                                   action=_purchase(**action_extra), authority_chain=[DAT["grant_id"]])
+    return issue_receipt(A, principal_did=P.did, issued_at=WHEN, action=_purchase(**action_extra),
+                         authority_chain=[DAT["grant_id"]],
+                         jurisdiction=None if locus is None else {"action_locus": locus})
 
 
 def _chain(rec):
@@ -135,21 +134,11 @@ def test_arp_bridge_reads_action_locus():
     verifier = make_dat_verifier()
 
     def check(locus):
-        rec = issue_with_jurisdiction(A, {"action_locus": locus}, principal_did=P.did, issued_at=WHEN,
-                                      action=_purchase(granted_by_receipt_id=grant_r["receipt_id"]))
+        rec = issue_receipt(A, principal_did=P.did, issued_at=WHEN, jurisdiction={"action_locus": locus},
+                            action=_purchase(granted_by_receipt_id=grant_r["receipt_id"]))
         return arp_verify_authority_chain(rec, {grant_r["receipt_id"]: grant_r},
                                           dats={DAT["grant_id"]: DAT}, dat_verifier=verifier)
 
     assert check("US-MA").ok
     denied = check("US-CA")
     assert not denied.ok and "jurisdiction_not_allowed" in denied.detail
-
-
-@pytest.mark.skipif(not ISSUE_TAKES_JURISDICTION, reason="this sm-arp's issue_receipt takes no jurisdiction")
-def test_issue_receipt_jurisdiction_matches_signing_it_in():
-    """On sm-arp that takes ``jurisdiction=``, it gives the same bytes as adding the
-    member and signing again, which the tests use on sm-arp that does not."""
-    kw = dict(principal_did=P.did, issued_at=WHEN, action=_purchase(), authority_chain=[DAT["grant_id"]],
-              receipt_id="4f1c2b8e-2a6d-4c3e-9b7a-1d2e3f405162")
-    jur = {"action_locus": "US-MA", "principal_residence": "US-NY"}
-    assert issue_receipt(A, jurisdiction=jur, **kw) == resign_with_jurisdiction(A, issue_receipt(A, **kw), jur)

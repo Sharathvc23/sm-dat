@@ -20,9 +20,8 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from hypothesis import HealthCheck, given, settings
-from arp_support import issue_with_jurisdiction
 from hypothesis import strategies as st
-from sm_arp import Identity, build_action, verify_receipt
+from sm_arp import Identity, build_action, issue_receipt, verify_receipt
 
 from sm_dat import (
     SATISFIED,
@@ -102,8 +101,8 @@ def evaluator(pred, grant, act):
     return isinstance(amt.get("cents"), int) and amt["cents"] <= int(pred.split(":")[1])
 def run_chain(grants, leaf, actor, kw, jur, t, hist):
     # ARP carries the jurisdiction on the receipt (jurisdiction.action_locus), not in the action.
-    rec = issue_with_jurisdiction(actor, {"action_locus": jur} if jur else None, principal_did=P.did,
-                                  issued_at=iso(t), action=build_action(**kw), authority_chain=[leaf["grant_id"]])
+    rec = issue_receipt(actor, principal_did=P.did, issued_at=iso(t), action=build_action(**kw),
+                        authority_chain=[leaf["grant_id"]], jurisdiction={"action_locus": jur} if jur else None)
     if jur: assert verify_receipt(rec).ok
     led = {g["grant_id"]: LedgerContext(hist) for g in grants}
     return rec, verify_authority_chain(rec, {g["grant_id"]: g for g in grants}, ledger_contexts=led, predicate_evaluator=evaluator)

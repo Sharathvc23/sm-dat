@@ -19,7 +19,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 dependencies = [
-    "sm-arp>=0.4.0,<0.10",
+    "sm-arp>=0.9.0,<0.10",
     "jcs",
     "cryptography",
     "base58",
