@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Tests
+- Receipts that carry a `jurisdiction` are issued with `issue_receipt(jurisdiction=...)`
+  where the installed sm-arp takes it, through `tests/arp_support.py`. On sm-arp that
+  does not (0.8.0 and earlier) the helper adds the member and signs again, as the tests
+  did before; a test checks the two give the same bytes.
+
 ### Fixed
 - **A grant's `jurisdictions` limit reads the receipt's `jurisdiction.action_locus`** (SPEC
   §4.1). ARP records where an action was performed on the receipt (ARP §8), not inside

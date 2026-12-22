@@ -16,13 +16,13 @@ differently anchored window.
 
 from __future__ import annotations
 
-import base64
 import os
 from datetime import datetime, timedelta, timezone
 
 from hypothesis import HealthCheck, given, settings
+from arp_support import issue_with_jurisdiction
 from hypothesis import strategies as st
-from sm_arp import Identity, build_action, canonical_bytes, issue_receipt, verify_receipt
+from sm_arp import Identity, build_action, verify_receipt
 
 from sm_dat import (
     SATISFIED,
@@ -100,18 +100,11 @@ ledger = st.lists(st.fixed_dictionaries({"issued_at": offs.map(iso), "receipt_id
 def evaluator(pred, grant, act):
     amt = act.get("amount") or {}
     return isinstance(amt.get("cents"), int) and amt["cents"] <= int(pred.split(":")[1])
-def with_action_locus(signer, rec, locus):
-    """ARP carries the jurisdiction on the receipt (jurisdiction.action_locus), not in
-    the action. issue_receipt takes no jurisdiction, so add it and sign again."""
-    rec = {k: v for k, v in rec.items() if k != "signature"}
-    rec["jurisdiction"] = {"action_locus": locus}
-    rec["signature"] = base64.b64encode(signer.sign(canonical_bytes(rec, include_signature=False))).decode()
-    assert verify_receipt(rec).ok
-    return rec
 def run_chain(grants, leaf, actor, kw, jur, t, hist):
-    rec = issue_receipt(actor, principal_did=P.did, issued_at=iso(t), action=build_action(**kw),
-                        authority_chain=[leaf["grant_id"]])
-    if jur: rec = with_action_locus(actor, rec, jur)
+    # ARP carries the jurisdiction on the receipt (jurisdiction.action_locus), not in the action.
+    rec = issue_with_jurisdiction(actor, {"action_locus": jur} if jur else None, principal_did=P.did,
+                                  issued_at=iso(t), action=build_action(**kw), authority_chain=[leaf["grant_id"]])
+    if jur: assert verify_receipt(rec).ok
     led = {g["grant_id"]: LedgerContext(hist) for g in grants}
     return rec, verify_authority_chain(rec, {g["grant_id"]: g for g in grants}, ledger_contexts=led, predicate_evaluator=evaluator)
 def alone(g, agent, rec, hist):
